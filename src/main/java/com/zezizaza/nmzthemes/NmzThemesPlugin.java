@@ -35,6 +35,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Random;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -50,6 +51,8 @@ import net.runelite.api.GameObject;
 import net.runelite.api.GameState;
 import net.runelite.api.GroundObject;
 import net.runelite.api.ItemComposition;
+import net.runelite.api.MenuAction;
+import net.runelite.api.MenuEntry;
 import net.runelite.api.Model;
 import net.runelite.api.ModelData;
 import net.runelite.api.ObjectComposition;
@@ -64,9 +67,14 @@ import net.runelite.api.TileObject;
 import net.runelite.api.WallObject;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.coords.WorldPoint;
+import net.runelite.api.events.ClientTick;
+import net.runelite.api.events.MenuEntryAdded;
+import net.runelite.api.events.PostMenuSort;
+import net.runelite.api.events.MenuOptionClicked;
 import net.runelite.api.events.CommandExecuted;
 import net.runelite.api.events.GameObjectSpawned;
 import net.runelite.api.events.GameStateChanged;
+import net.runelite.api.events.GameTick;
 import net.runelite.api.events.PreMapLoad;
 import net.runelite.api.gameval.ItemID;
 import net.runelite.api.gameval.ObjectID;
@@ -81,6 +89,8 @@ import net.runelite.client.events.PluginChanged;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.plugins.PluginManager;
+import net.runelite.client.ui.overlay.OverlayManager;
+import net.runelite.client.ui.overlay.outline.ModelOutlineRenderer;
 
 @Slf4j
 @PluginDescriptor(
@@ -92,6 +102,15 @@ public class NmzThemesPlugin extends Plugin
 {
 	@Inject
 	private Client client;
+
+	@Inject
+	private OverlayManager overlayManager;
+
+	@Inject
+	private ModelOutlineRenderer modelOutlineRenderer;
+
+	private SnowPileOverlay pileOverlay;
+	private static final String SHAKE_OFF = "Shake off";
 
 	@Inject
 	private ClientThread clientThread;
@@ -151,22 +170,30 @@ public class NmzThemesPlugin extends Plugin
 	 */
 	private boolean hdLoading;
 
-	/** "Ice covered boulder" model, used by objects 5037-5039 in the troll rescue area. */
-	private static final int ICE_BOULDER_MODEL = 4956;
-
 	/**
-	 * Arena rocks swapped for ice boulders, mapped to the boulder size (128 = 1 tile). Sizes match
-	 * how the game itself uses the boulder: 128 for 1-tile rocks, 256 for 2x2 rockslides.
+	 * Objects swapped for a festive model, mapped to the fallback size (128 = 1 tile): the
+	 * stalagmite becomes a wintumber tree, the arena rocks piles of presents. The rockslides along
+	 * the walls keep their own models and are recolored like the walls.
 	 */
 	private static final Map<Integer, Integer> ICE_ROCKS = Map.of(
-		10782, 128, 10783, 128, 10784, 128, 10785, 128,
-		12584, 256, 12585, 256,
-		12576, 128);
+		12576, 128, 10782, 128, 10783, 128, 10784, 128, 10785, 128);
 
-	/** Ice stalagmite model, used by object 51301 (ice03_shard01_stalagmite01). */
-	private static final int ICE_STALAGMITE_MODEL = 52467;
+	/** Wintumber tree (object 19038, gub_wintumber_tree_standard): 4 models drawn together. */
+	private static final int[] TREE_MODELS = {20491, 20492, 20493, 20494};
+	/** The tree's sparkle animation (gub_tree_sparkle). */
+	private static final int TREE_SPARKLE = 5058;
+	/** Festive Present models from the 2022 Christmas event (objects 46467-46470). */
+	private static final int[] PRESENT_MODELS = {43050, 43064, 43082, 43079};
+	/** Different present piles; each rock gets one of these, picked by its position. */
+	private static final int PILE_VARIANTS = 8;
+	/** One rock in this many becomes presents. */
+	private static final int PRESENT_ONE_IN = 3;
+	/** Present tops in this share of a present's height, facing up, get snow. */
+	private static final float PRESENT_SNOW_DEPTH = 0.2f;
+	private static final int KIND_TREE = 0;
+	private static final int KIND_PRESENTS = 1;
 
-	/** The arena stalagmite, swapped for the ice stalagmite. */
+	/** The arena stalagmite, swapped for the wintumber tree. */
 	private static final int STALAGMITE_ID = 12576;
 
 	/**
@@ -235,8 +262,6 @@ public class NmzThemesPlugin extends Plugin
 		}
 	}
 	private final Map<Long, Model> boulderModels = new ConcurrentHashMap<>();
-	/** Replacement model sizes before scaling, per model ID: {width, height}. */
-	private final Map<Integer, float[]> modelSizes = new ConcurrentHashMap<>();
 
 	/** The cave torch model (object 198). Its shape sets the canes' height, lean and mounting height. */
 	private static final int TORCH_MODEL = 2257;
@@ -294,6 +319,10 @@ public class NmzThemesPlugin extends Plugin
 	private static final int FLAME_DROP = 10;
 	private final List<RuneLiteObject> flames = new ArrayList<>();
 	private Snowfall snowfall;
+	private SnowPiles snowPiles;
+	private Garlands garlands;
+	/** Set by reloadScene: the coming reload is the same dream, so snow piles are kept. */
+	private boolean keepPiles;
 	private Model flameModel;
 
 	/**
@@ -336,6 +365,10 @@ public class NmzThemesPlugin extends Plugin
 	{
 		regions = parseRegions(config.regionIds());
 		snowfall = new Snowfall(client);
+		snowPiles = new SnowPiles(client, this::roomAt, this::is117HdEnabled);
+		garlands = new Garlands(client);
+		pileOverlay = new SnowPileOverlay(snowPiles, modelOutlineRenderer);
+		overlayManager.add(pileOverlay);
 		clientThread.invoke(this::restoreHdLights);
 		renderCallbackManager.register(hideTorches);
 		clientThread.invoke(this::reloadScene);
@@ -345,12 +378,14 @@ public class NmzThemesPlugin extends Plugin
 	protected void shutDown()
 	{
 		themeActive = false;
+		overlayManager.remove(pileOverlay);
 		renderCallbackManager.unregister(hideTorches);
 		hiddenObjects.clear();
 		clientThread.invoke(() ->
 		{
 			despawnCanes();
 			snowfall.stop();
+			snowPiles.clear();
 			restoreHdLights();
 			restoreModels();
 			reloadScene();
@@ -360,8 +395,25 @@ public class NmzThemesPlugin extends Plugin
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged event)
 	{
+		if (event.getGameState() == GameState.LOADING)
+		{
+			// Piles come back after a reload of the same dream (settings change), not elsewhere.
+			if (keepPiles)
+			{
+				snowPiles.hide();
+			}
+			else
+			{
+				snowPiles.clear();
+			}
+			keepPiles = false;
+		}
 		if (event.getGameState() == GameState.LOGGED_IN)
 		{
+			if (!themeActive || !pilesOn())
+			{
+				snowPiles.clear();
+			}
 			// The new scene is on screen now, so only its own torches stay hidden.
 			hiddenObjects.retainAll(sceneHidden);
 			despawnCanes();
@@ -374,9 +426,14 @@ public class NmzThemesPlugin extends Plugin
 				rocksAfterLoad += catchMissedRocks();
 				findKeepClear();
 				spawnIceRocks();
+				if (config.garlands())
+				{
+					garlands.spawn();
+				}
 				if (developerMode)
 				{
 					chat("Rocks: " + rocksAtLoad + " swapped at load, " + rocksAfterLoad + " caught after load");
+					chat("Garlands: " + garlands.status());
 				}
 			}
 			if (themeActive)
@@ -397,6 +454,97 @@ public class NmzThemesPlugin extends Plugin
 				scanScene();
 			}
 		}
+	}
+
+	/** A walk click on your own tile or the pile bursts the snow pile at once. */
+	@Subscribe
+	public void onMenuOptionClicked(MenuOptionClicked event)
+	{
+		if (!themeActive || !pilesOn() || event.getMenuAction() != MenuAction.WALK)
+		{
+			return;
+		}
+		Tile target = client.getTopLevelWorldView().getSelectedSceneTile();
+		snowPiles.walkClicked(target == null ? null : target.getLocalLocation());
+	}
+
+	/** Hovering the snow pile adds "Shake off" on top of the menu (left click), handled locally only. */
+	@Subscribe
+	public void onMenuEntryAdded(MenuEntryAdded event)
+	{
+		if (!themeActive || !pilesOn() || event.getType() != MenuAction.WALK.getId()
+			|| snowPiles.hovered() == null)
+		{
+			return;
+		}
+		client.getMenu().createMenuEntry(-1)
+			.setOption(SHAKE_OFF)
+			.setTarget("<col=ffffff>Snow pile")
+			.setType(MenuAction.RUNELITE)
+			.onClick(e -> snowPiles.shakeOff());
+	}
+
+	/**
+	 * Entries added after "Walk here" land above "Shake off"; move it back to the top, so a left
+	 * click on the pile only shakes it off and you stay on your tile.
+	 */
+	@Subscribe
+	public void onPostMenuSort(PostMenuSort event)
+	{
+		if (!themeActive || client.isMenuOpen())
+		{
+			return;
+		}
+		MenuEntry[] entries = client.getMenu().getMenuEntries();
+		for (int i = 0; i < entries.length - 1; i++)
+		{
+			if (entries[i].getType() == MenuAction.RUNELITE && SHAKE_OFF.equals(entries[i].getOption()))
+			{
+				MenuEntry shake = entries[i];
+				System.arraycopy(entries, i + 1, entries, i, entries.length - 1 - i);
+				entries[entries.length - 1] = shake;
+				client.getMenu().setMenuEntries(entries);
+				return;
+			}
+		}
+	}
+
+	@Subscribe
+	public void onClientTick(ClientTick event)
+	{
+		if (themeActive && pilesOn())
+		{
+			snowPiles.checkMoving();
+		}
+	}
+
+	@Subscribe
+	public void onGameTick(GameTick event)
+	{
+		if (themeActive && pilesOn())
+		{
+			snowPiles.update();
+		}
+	}
+
+	private boolean pilesOn()
+	{
+		return config.snowPiles() && config.snowAmount() != SnowAmount.OFF;
+	}
+
+	/** How wide a snow pile centered here may be without reaching a plinth, potion or power-up. */
+	private int roomAt(int x, int y)
+	{
+		int allowed = Integer.MAX_VALUE;
+		synchronized (keepClear)
+		{
+			for (int[] k : keepClear)
+			{
+				int dist = Math.max(Math.abs(x - k[0]), Math.abs(y - k[1]));
+				allowed = Math.min(allowed, 2 * (dist - CLEARANCE));
+			}
+		}
+		return allowed;
 	}
 
 	/** 117 HD turned on or off: reload so frozen lava gets the right colors for it. */
@@ -564,7 +712,7 @@ public class NmzThemesPlugin extends Plugin
 		{
 			keepClear(obj);
 		}
-		if (ICE_ROCKS.containsKey(obj.getId()) && config.iceRocks() && !sceneHidden.contains(obj.getHash())
+		if (swaps(obj) && !sceneHidden.contains(obj.getHash())
 			&& client.getGameState() == GameState.LOGGED_IN)
 		{
 			// A rock that showed up after loading: swap it right away.
@@ -590,6 +738,16 @@ public class NmzThemesPlugin extends Plugin
 		if (developerMode && "nmzscan".equalsIgnoreCase(cmd))
 		{
 			scanScene();
+			return;
+		}
+		if (developerMode && "nmzpiles".equalsIgnoreCase(cmd))
+		{
+			pilesCommand(event.getArguments());
+			return;
+		}
+		if (developerMode && "nmzgarland".equalsIgnoreCase(cmd))
+		{
+			garlandCommand(event.getArguments());
 			return;
 		}
 		if (developerMode && "nmzsnow".equalsIgnoreCase(cmd))
@@ -628,6 +786,57 @@ public class NmzThemesPlugin extends Plugin
 			configManager.setConfiguration(NmzThemesConfig.GROUP, NmzThemesConfig.REGION_IDS_KEY, sb.toString());
 		}
 		chat("Region " + region + " added to NMZ Themes.");
+	}
+
+	/** Dev: ::nmzgarland (status), ::nmzgarland drop N or inset N (rehangs them). */
+	private void garlandCommand(String[] args)
+	{
+		if (args.length > 1)
+		{
+			try
+			{
+				garlands.tune(args[0].toLowerCase(), Integer.parseInt(args[1]));
+			}
+			catch (NumberFormatException e)
+			{
+				chat("Use ::nmzgarland, ::nmzgarland drop N or ::nmzgarland inset N");
+				return;
+			}
+			if (themeActive && config.garlands())
+			{
+				garlands.spawn();
+			}
+		}
+		chat("Garlands: " + garlands.status());
+	}
+
+	/** Dev: ::nmzpiles (status), ::nmzpiles light N (117 HD snow brightness), ::nmzpiles N (skip N minutes). */
+	private void pilesCommand(String[] args)
+	{
+		String arg = args.length > 0 ? args[0].toLowerCase() : "";
+		try
+		{
+			if ("light".equals(arg) && args.length > 1)
+			{
+				snowPiles.setHdLight(Integer.parseInt(args[1]));
+			}
+			else if ("slack".equals(arg) && args.length > 1)
+			{
+				snowPiles.setMoveSlack(Integer.parseInt(args[1]));
+				chat("Pile bursts after moving " + args[1] + " (128 = 1 tile)");
+				return;
+			}
+			else if (!arg.isEmpty())
+			{
+				snowPiles.fastForward(Long.parseLong(arg) * 60_000);
+			}
+		}
+		catch (NumberFormatException e)
+		{
+			chat("Use ::nmzpiles, ::nmzpiles light N, ::nmzpiles slack N or ::nmzpiles N (minutes to skip)");
+			return;
+		}
+		chat("Pile: " + snowPiles.status());
 	}
 
 	private void themeTile(Tile tile)
@@ -946,7 +1155,7 @@ public class NmzThemesPlugin extends Plugin
 				}
 				continue;
 			}
-			if (ICE_ROCKS.containsKey(id) && config.iceRocks() && obj instanceof GameObject)
+			if (swaps(obj) && obj instanceof GameObject)
 			{
 				addRock((GameObject) obj);
 				rocksAtLoad++;
@@ -1030,10 +1239,30 @@ public class NmzThemesPlugin extends Plugin
 		return spot;
 	}
 
-	/** Replacement model for a rock: the stalagmite becomes the ice stalagmite, the rest ice boulders. */
+	/** What replaces a rock: the stalagmite becomes the wintumber tree, the rest present piles. */
 	private static int rockModel(GameObject obj)
 	{
-		return obj.getId() == STALAGMITE_ID ? ICE_STALAGMITE_MODEL : ICE_BOULDER_MODEL;
+		return obj.getId() == STALAGMITE_ID ? KIND_TREE : KIND_PRESENTS;
+	}
+
+	/**
+	 * True if this object gets swapped with the current settings. Only some rocks become presents
+	 * (picked by tile, so the same ones every time); the rest stay snowy rocks for a natural mix.
+	 */
+	private boolean swaps(TileObject obj)
+	{
+		int id = obj.getId();
+		if (!ICE_ROCKS.containsKey(id))
+		{
+			return false;
+		}
+		if (id == STALAGMITE_ID)
+		{
+			return config.iceRocks();
+		}
+		LocalPoint lp = obj.getLocalLocation();
+		int tile = (lp.getX() >> 7) * 73_856_093 ^ (lp.getY() >> 7) * 19_349_663;
+		return config.presents() && Math.floorMod(tile, PRESENT_ONE_IN) == 0;
 	}
 
 	/** Spawns a boulder for every rock spot that doesn't have one yet. */
@@ -1062,8 +1291,9 @@ public class NmzThemesPlugin extends Plugin
 			sceneHidden.remove(spot.hash);
 			return;
 		}
-		int height = spot.height * width / Math.max(1, spot.width);
-		Model model = boulderModel(spot.model, width, height);
+		boolean tree = spot.model == KIND_TREE;
+		// The tree keeps its own size unless a plinth or power-up is closer than that.
+		Model model = tree ? treeModel(roomAt(spot.x, spot.y)) : presentPile((spot.x >> 7) * 31 + (spot.y >> 7), width);
 		if (model == null)
 		{
 			return;
@@ -1072,6 +1302,12 @@ public class NmzThemesPlugin extends Plugin
 		rock.setModel(model);
 		rock.setLocation(new LocalPoint(spot.x, spot.y, client.getTopLevelWorldView()), spot.plane);
 		rock.setOrientation(spot.orientation);
+		if (tree)
+		{
+			AnimationController sparkle = new AnimationController(client, TREE_SPARKLE);
+			sparkle.setOnFinished(AnimationController::loop);
+			rock.setAnimationController(sparkle);
+		}
 		rock.setActive(true);
 		spot.boulder = rock;
 		iceRocks.add(rock);
@@ -1083,10 +1319,6 @@ public class NmzThemesPlugin extends Plugin
 	 */
 	private int catchMissedRocks()
 	{
-		if (!config.iceRocks())
-		{
-			return 0;
-		}
 		int caught = 0;
 		for (Tile[][] plane : client.getTopLevelWorldView().getScene().getExtendedTiles())
 		{
@@ -1100,7 +1332,7 @@ public class NmzThemesPlugin extends Plugin
 					}
 					for (GameObject obj : tile.getGameObjects())
 					{
-						if (obj != null && ICE_ROCKS.containsKey(obj.getId()) && !sceneHidden.contains(obj.getHash()))
+						if (obj != null && swaps(obj) && !sceneHidden.contains(obj.getHash()))
 						{
 							addRock(obj);
 							caught++;
@@ -1187,37 +1419,154 @@ public class NmzThemesPlugin extends Plugin
 	}
 
 
-	/**
-	 * Replacement model scaled to a rock's width and height. Very flat rocks become low snowy
-	 * mounds, but never flatter than half as tall as wide. Sizes are rounded to steps of 8 so
-	 * models are shared.
-	 */
-	private Model boulderModel(int modelId, int width, int height)
+	/** The wintumber tree at its own size, or smaller if it must fit in maxWidth. */
+	private Model treeModel(int maxWidth)
 	{
-		float[] size = modelSizes.computeIfAbsent(modelId, id ->
+		ModelData[] parts = new ModelData[TREE_MODELS.length];
+		for (int i = 0; i < parts.length; i++)
 		{
-			ModelData base = client.loadModelData(id);
-			if (base == null)
+			parts[i] = client.loadModelData(TREE_MODELS[i]);
+			if (parts[i] == null)
 			{
 				return null;
 			}
-			int n = base.getVerticesCount();
-			return new float[]{
-				Math.max(1f, Math.max(extent(base.getVerticesX(), n), extent(base.getVerticesZ(), n))),
-				Math.max(1f, extent(base.getVerticesY(), n))};
-		});
-		if (size == null)
-		{
-			return null;
 		}
-		int sx = Math.max(8, Math.round(width * 128f / size[0] / 8) * 8);
-		int sy = Math.max(sx / 2, Math.round(height * 128f / size[1] / 8) * 8);
-		long key = (long) modelId << 32 | (long) sx << 16 | sy;
+		ModelData tree = client.mergeModels(parts);
+		int n = tree.getVerticesCount();
+		float width = Math.max(1f, Math.max(extent(tree.getVerticesX(), n), extent(tree.getVerticesZ(), n)));
+		int scale = width <= maxWidth ? 128 : Math.max(8, Math.round(maxWidth * 128f / width / 8) * 8);
+		long key = -1L - scale;
 		return boulderModels.computeIfAbsent(key, k ->
 		{
-			ModelData data = client.loadModelData(modelId);
-			return data == null ? null : data.shallowCopy().cloneVertices().scale(sx, sy, sx).light();
+			ModelData data = tree.shallowCopy().cloneVertices();
+			if (scale != 128)
+			{
+				data.scale(scale, scale, scale);
+			}
+			// Lit like the tree object: ambient 30, contrast 30 in the cache.
+			return data.light(64 + 30, 768 + 30 * 25, ModelData.DEFAULT_X, ModelData.DEFAULT_Y,
+				ModelData.DEFAULT_Z);
 		});
+	}
+
+	/**
+	 * A pile of presents about as wide as the rock it replaces: three on the ground and one on top,
+	 * with the present models and their turns picked per variant so the piles differ.
+	 */
+	private Model presentPile(int seed, int width)
+	{
+		int variant = Math.floorMod(seed, PILE_VARIANTS);
+		int widthStep = Math.max(1, width / 8);
+		long key = (long) variant << 16 | widthStep;
+		return boulderModels.computeIfAbsent(key, k -> buildPile(variant, widthStep * 8));
+	}
+
+	private Model buildPile(int variant, int width)
+	{
+		Random random = new Random(variant * 7919L + 17);
+		// {x, z} spots in units of one present's width. 1 to 3 presents; with 3, one sits on top.
+		float[][] layout = {{0f, 0f}, {-0.3f, -0.2f}, {0.45f, 0.3f}, {0.05f, 0f}};
+		int count = 1 + random.nextInt(3);
+		int[] use = count == 1 ? new int[]{0} : count == 2 ? new int[]{1, 2} : new int[]{1, 2, 3};
+		ModelData[] parts = new ModelData[use.length];
+		float size = 1;
+		float baseHeight = Float.MAX_VALUE;
+		for (int i = 0; i < parts.length; i++)
+		{
+			ModelData src = client.loadModelData(PRESENT_MODELS[random.nextInt(PRESENT_MODELS.length)]);
+			if (src == null)
+			{
+				return null;
+			}
+			ModelData p = src.shallowCopy().cloneVertices().cloneColors();
+			int turns = random.nextInt(4);
+			if (turns == 1)
+			{
+				p.rotateY90Ccw();
+			}
+			else if (turns == 2)
+			{
+				p.rotateY180Ccw();
+			}
+			else if (turns == 3)
+			{
+				p.rotateY270Ccw();
+			}
+			snowOnTop(p);
+			int n = p.getVerticesCount();
+			// Stand each present on the ground (Y points down, so the bottom is the largest Y).
+			float bottom = -Float.MAX_VALUE;
+			for (int v = 0; v < n; v++)
+			{
+				bottom = Math.max(bottom, p.getVerticesY()[v]);
+			}
+			p.translate(0, -Math.round(bottom), 0);
+			size = Math.max(size, Math.max(extent(p.getVerticesX(), n), extent(p.getVerticesZ(), n)));
+			if (use[i] != 3)
+			{
+				baseHeight = Math.min(baseHeight, extent(p.getVerticesY(), n));
+			}
+			parts[i] = p;
+		}
+		for (int i = 0; i < parts.length; i++)
+		{
+			// The top present sinks a little into the lower ones, so it never floats.
+			int lift = use[i] == 3 ? -Math.round(baseHeight * 0.85f) : 0;
+			float[] spot = layout[use[i]];
+			parts[i].translate(Math.round(spot[0] * size), lift, Math.round(spot[1] * size));
+		}
+		ModelData pile = client.mergeModels(parts);
+		// Presents keep about their own size: shrink only to fit the rock's spot, never grow.
+		float fit = width / (size * (count == 1 ? 1f : 1.8f));
+		int s = Math.round(128 * Math.max(0.6f, Math.min(1f, fit)));
+		pile.scale(s, s, s);
+		// Lit like the present objects: ambient 10, contrast 20 in the cache.
+		return pile.light(64 + 10, 768 + 20 * 25, ModelData.DEFAULT_X, ModelData.DEFAULT_Y, ModelData.DEFAULT_Z);
+	}
+
+	/** Snow on the flat, upward faces at the top of a present; the bow sticks out of it. */
+	private static void snowOnTop(ModelData p)
+	{
+		float[] x = p.getVerticesX();
+		float[] y = p.getVerticesY();
+		float[] z = p.getVerticesZ();
+		int[] a = p.getFaceIndices1();
+		int[] b = p.getFaceIndices2();
+		int[] c = p.getFaceIndices3();
+		short[] colors = p.getFaceColors();
+		short[] textures = p.getFaceTextures();
+		int n = p.getVerticesCount();
+		float top = Float.MAX_VALUE;
+		float bottom = -Float.MAX_VALUE;
+		for (int v = 0; v < n; v++)
+		{
+			top = Math.min(top, y[v]);
+			bottom = Math.max(bottom, y[v]);
+		}
+		// The bow is the very top; the lid is a little lower. Snow covers flat faces down to the lid.
+		float cutoff = top + (bottom - top) * (PRESENT_SNOW_DEPTH + 0.35f);
+		for (int f = 0; f < p.getFaceCount(); f++)
+		{
+			if (textures != null && textures[f] != -1)
+			{
+				continue;
+			}
+			float ux = x[b[f]] - x[a[f]];
+			float uy = y[b[f]] - y[a[f]];
+			float uz = z[b[f]] - z[a[f]];
+			float wx = x[c[f]] - x[a[f]];
+			float wy = y[c[f]] - y[a[f]];
+			float wz = z[c[f]] - z[a[f]];
+			float nx = uy * wz - uz * wy;
+			float ny = uz * wx - ux * wz;
+			float nz = ux * wy - uy * wx;
+			float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+			float mid = (y[a[f]] + y[b[f]] + y[c[f]]) / 3;
+			if (len > 0 && Math.abs(ny) / len > SNOW_FLATNESS && mid <= cutoff)
+			{
+				colors[f] = (short) WinterPalette.snowCap(colors[f] & 0xFFFF);
+			}
+		}
 	}
 
 	private void spawnCanes()
@@ -1291,6 +1640,7 @@ public class NmzThemesPlugin extends Plugin
 			rock.setActive(false);
 		}
 		iceRocks.clear();
+		garlands.clear();
 	}
 
 	/**
@@ -1592,7 +1942,8 @@ public class NmzThemesPlugin extends Plugin
 							turns = (((GroundObject) obj).getConfig() >> 6) & 3;
 						}
 						type += " | turns " + turns + " | " + (r instanceof Model ? "model" : "animated/other");
-						String key = "object " + obj.getId() + " | " + type + " | " + (def == null ? "?" : def.getName());
+						String name = def == null ? "?" : def.getName();
+						String key = "object " + obj.getId() + " | " + type + " | " + name;
 						counts.merge(key, 1, Integer::sum);
 					}
 					SceneTilePaint paint = tile.getSceneTilePaint();
@@ -1678,6 +2029,7 @@ public class NmzThemesPlugin extends Plugin
 	{
 		if (client.getGameState() == GameState.LOGGED_IN)
 		{
+			keepPiles = true;
 			client.setGameState(GameState.LOADING);
 		}
 	}

@@ -91,8 +91,8 @@ public interface NmzThemesConfig extends Config
 
 	@ConfigItem(
 		keyName = "iceRocks",
-		name = "Ice rocks",
-		description = "Replace the arena rocks with ice",
+		name = "Wintumber tree",
+		description = "Replace the arena stalagmite with a wintumber tree",
 		position = 5
 	)
 	default boolean iceRocks()
@@ -109,6 +109,40 @@ public interface NmzThemesConfig extends Config
 	default SnowAmount snowAmount()
 	{
 		return SnowAmount.MEDIUM;
+	}
+
+	@ConfigItem(
+		keyName = "snowPiles",
+		name = "Snow pile",
+		description = "Snow slowly piles up on you while you stand still; after 6 hours you're buried."
+			+ " Stepping off it bursts the pile. Needs falling snow on.",
+		position = 7
+	)
+	default boolean snowPiles()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "presents",
+		name = "Present piles",
+		description = "Turn some of the arena rocks into snowy piles of presents",
+		position = 8
+	)
+	default boolean presents()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "garlands",
+		name = "Wall garlands",
+		description = "Hang green garlands along the arena walls",
+		position = 9
+	)
+	default boolean garlands()
+	{
+		return true;
 	}
 
 	@ConfigItem(

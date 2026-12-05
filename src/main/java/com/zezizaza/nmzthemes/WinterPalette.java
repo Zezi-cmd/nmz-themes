@@ -53,6 +53,17 @@ final class WinterPalette
 		return pack(SNOW_HUE, 0, newLight);
 	}
 
+	/** Snow at a set brightness (0-127), keeping a little of the original shading. */
+	static int snowAt(int hsl, int light)
+	{
+		if (!isColor(hsl))
+		{
+			return hsl;
+		}
+		int shade = (hsl & 127) * 16 / 127 - 8;
+		return pack(SNOW_HUE, 0, Math.max(0, Math.min(127, light + shade)));
+	}
+
 	/** Small floor rocks: gray-white, a bit darker than the snow floor so they read as bumps. */
 	static int snowBump(int hsl)
 	{
@@ -65,7 +76,7 @@ final class WinterPalette
 	}
 
 	/**
-	 * Walls, rocks and scenery: icy blue with a wide light-to-dark range, so shapes stay readable.
+	 * Walls, rocks and scenery: frozen gray with a wide light-to-dark range, so shapes stay readable.
 	 * The original hue nudges the blue a little, so different materials don't all match.
 	 */
 	static int object(int hsl)
@@ -77,7 +88,8 @@ final class WinterPalette
 		int hue = ICE_HUE - 3 + ((hsl >> 10) & 63) % 7;
 		int light = hsl & 127;
 		int newLight = 12 + light * 95 / 127;
-		return pack(hue, 3, newLight);
+		// Saturation 1: frozen gray with only a hint of blue.
+		return pack(hue, 1, newLight);
 	}
 
 	/** Snow on the flat tops of rocks: bright white with a little shading. */
