@@ -2,8 +2,8 @@
 
 Cosmetic themes for Nightmare Zone dreams. Visual only: no gameplay, menu or input changes.
 
-> **Work in progress.** Tested in game. With 117 HD the floor and lava are not themed yet, and the
-> torches keep 117 HD's orange glow.
+> **Work in progress.** Tested in game, with and without 117 HD. In 117 HD the arena stays darker
+> (117 HD's own lighting for this area) and the torches keep 117 HD's orange glow.
 
 ## Themes
 - **Winter Wonderland**
@@ -23,4 +23,4 @@ Theme, ground and scenery recolor, candy cane torches, cane flame color, ice roc
 
 ## Planned
 - More festive decorations
-- Full 117 HD support (snowy floor, frozen lava)
+- Snow piles: standing in one spot slowly builds up snow around you (and on you)

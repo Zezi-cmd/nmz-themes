@@ -77,8 +77,10 @@ import net.runelite.client.callback.RenderCallbackManager;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ConfigChanged;
+import net.runelite.client.events.PluginChanged;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
+import net.runelite.client.plugins.PluginManager;
 
 @Slf4j
 @PluginDescriptor(
@@ -127,6 +129,27 @@ public class NmzThemesPlugin extends Plugin
 	 * the blood scratch marks on the walls (655, 656, 657), which turned into purple smears.
 	 */
 	private static final Set<Integer> HIDE_IDS = Set.of(731, 732, 3609, 655, 656, 657);
+
+	/**
+	 * Lava bubbles and lava fire are also taken out of the scene at load: 117 HD gives the lava
+	 * fire an orange light, which hiding alone doesn't remove (it glowed under the ice).
+	 */
+	private static final Set<Integer> LAVA_EFFECT_IDS = Set.of(731, 732, 3609);
+
+	/** The scene being loaded, only while PreMapLoad runs. */
+	private Scene loadingScene;
+
+	@Inject
+	private PluginManager pluginManager;
+
+	private static final String HD_PLUGIN_NAME = "117 HD";
+
+	/**
+	 * True while loading a scene with 117 HD on. 117 HD tints the ice texture with the tile's color,
+	 * so frozen lava gets the snow color then; the normal renderers use only its brightness, and a
+	 * bright color washes the ice out white there.
+	 */
+	private boolean hdLoading;
 
 	/** "Ice covered boulder" model, used by objects 5037-5039 in the troll rescue area. */
 	private static final int ICE_BOULDER_MODEL = 4956;
@@ -245,6 +268,12 @@ public class NmzThemesPlugin extends Plugin
 	/** Lava floor textures, swapped for the ice texture. */
 	private static final Set<Integer> LAVA_TEXTURES = Set.of(31, 40, 56, 57);
 	private static final int ICE_TEXTURE = 91;
+	/**
+	 * 117 HD floor IDs: 30 is its snow overlay; 1 has no 117 HD rule as an overlay or an underlay,
+	 * so the tile's own texture (the ice) shows. Checked in 117 HD's tile info (::117hd tileinfo).
+	 */
+	private static final short HD_SNOW_OVERLAY = 30;
+	private static final short HD_PLAIN_ID = 1;
 
 	/** Torch spots found at map load: {localX, localY, plane, quarterTurns, wallOffsetX, wallOffsetY}. */
 	private final List<int[]> torchSpots = new ArrayList<>();
@@ -370,6 +399,16 @@ public class NmzThemesPlugin extends Plugin
 		}
 	}
 
+	/** 117 HD turned on or off: reload so frozen lava gets the right colors for it. */
+	@Subscribe
+	public void onPluginChanged(PluginChanged event)
+	{
+		if (HD_PLUGIN_NAME.equals(event.getPlugin().getName()) && themeActive)
+		{
+			clientThread.invoke(this::reloadScene);
+		}
+	}
+
 	@Subscribe
 	public void onConfigChanged(ConfigChanged event)
 	{
@@ -414,19 +453,103 @@ public class NmzThemesPlugin extends Plugin
 			return;
 		}
 
-		for (Tile[][] plane : scene.getExtendedTiles())
+		loadingScene = scene;
+		hdLoading = is117HdEnabled();
+		try
 		{
-			for (Tile[] row : plane)
+			for (Tile[][] plane : scene.getExtendedTiles())
 			{
-				for (Tile tile : row)
+				for (Tile[] row : plane)
 				{
-					if (tile != null)
+					for (Tile tile : row)
 					{
-						themeTile(tile);
+						if (tile != null)
+						{
+							themeTile(tile);
+						}
 					}
 				}
 			}
 		}
+		finally
+		{
+			loadingScene = null;
+		}
+		if (config.recolorGround())
+		{
+			setHdFloorIds(scene);
+		}
+	}
+
+	/**
+	 * 117 HD picks each floor tile's look from the tile's overlay ID (19 = lava, 30 = snow), not
+	 * from its colors or texture. Lava tiles (now ice) get IDs 117 HD has no look for, so it uses
+	 * the ice texture; plain floor tiles get the snow ID. The normal renderers don't use these IDs
+	 * after loading, and the scene is rebuilt on every load, so nothing needs putting back.
+	 */
+	private static void setHdFloorIds(Scene scene)
+	{
+		Tile[][][] tiles = scene.getExtendedTiles();
+		short[][][] overlays = scene.getOverlayIds();
+		short[][][] underlays = scene.getUnderlayIds();
+		if (overlays == null || underlays == null)
+		{
+			return;
+		}
+		for (int z = 0; z < tiles.length; z++)
+		{
+			for (int x = 0; x < tiles[z].length; x++)
+			{
+				for (int y = 0; y < tiles[z][x].length; y++)
+				{
+					Tile tile = tiles[z][x][y];
+					if (tile == null)
+					{
+						continue;
+					}
+					int level = tile.getRenderLevel();
+					if (level < 0 || level >= overlays.length || x >= overlays[level].length
+						|| y >= overlays[level][x].length)
+					{
+						continue;
+					}
+					if (hasIce(tile))
+					{
+						// Both IDs: with no overlay rule, 117 HD falls back to the underlay's rule
+						// (dirt, shown as gravel on whole tiles), which would hide the ice.
+						overlays[level][x][y] = HD_PLAIN_ID;
+						underlays[level][x][y] = HD_PLAIN_ID;
+					}
+					else if (overlays[level][x][y] == 0 && underlays[level][x][y] != 0)
+					{
+						overlays[level][x][y] = HD_SNOW_OVERLAY;
+					}
+				}
+			}
+		}
+	}
+
+	/** True if the tile uses the ice texture (frozen lava). */
+	private static boolean hasIce(Tile tile)
+	{
+		SceneTilePaint paint = tile.getSceneTilePaint();
+		if (paint != null && paint.getTexture() == ICE_TEXTURE)
+		{
+			return true;
+		}
+		SceneTileModel model = tile.getSceneTileModel();
+		int[] textures = model == null ? null : model.getTriangleTextureId();
+		if (textures != null)
+		{
+			for (int t : textures)
+			{
+				if (t == ICE_TEXTURE)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	@Subscribe
@@ -518,6 +641,13 @@ public class NmzThemesPlugin extends Plugin
 			{
 				if (LAVA_TEXTURES.contains(paint.getTexture()))
 				{
+					if (hdLoading)
+					{
+						paint.setSwColor(WinterPalette.ground(paint.getSwColor()));
+						paint.setSeColor(WinterPalette.ground(paint.getSeColor()));
+						paint.setNwColor(WinterPalette.ground(paint.getNwColor()));
+						paint.setNeColor(WinterPalette.ground(paint.getNeColor()));
+					}
 					// Frozen lava: ice texture over the original shading (white colors wash it out).
 					paint.setTexture(ICE_TEXTURE);
 				}
@@ -534,9 +664,9 @@ public class NmzThemesPlugin extends Plugin
 			if (tileModel != null)
 			{
 				int[] textures = tileModel.getTriangleTextureId();
-				groundColors(tileModel.getTriangleColorA(), textures);
-				groundColors(tileModel.getTriangleColorB(), textures);
-				groundColors(tileModel.getTriangleColorC(), textures);
+				groundColors(tileModel.getTriangleColorA(), textures, hdLoading);
+				groundColors(tileModel.getTriangleColorB(), textures, hdLoading);
+				groundColors(tileModel.getTriangleColorC(), textures, hdLoading);
 				if (textures != null)
 				{
 					for (int i = 0; i < textures.length; i++)
@@ -586,7 +716,7 @@ public class NmzThemesPlugin extends Plugin
 	}
 
 	/** Snows the tile triangles, skipping lava triangles (they keep their shading under the ice texture). */
-	private static void groundColors(int[] colors, int[] textures)
+	private static void groundColors(int[] colors, int[] textures, boolean hd)
 	{
 		if (colors == null)
 		{
@@ -594,9 +724,11 @@ public class NmzThemesPlugin extends Plugin
 		}
 		for (int i = 0; i < colors.length; i++)
 		{
-			if (textures != null && i < textures.length && textures[i] != -1)
+			int texture = textures != null && i < textures.length ? textures[i] : -1;
+			if (texture != -1 && !(hd && LAVA_TEXTURES.contains(texture)))
 			{
-				// Textured triangles hold shading, not a color; leave them alone.
+				// Textured triangles hold shading, not a color; leave them alone (except frozen lava
+				// in 117 HD, which tints the ice with this color).
 				continue;
 			}
 			colors[i] = WinterPalette.ground(colors[i]);
@@ -808,6 +940,10 @@ public class NmzThemesPlugin extends Plugin
 			if (HIDE_IDS.contains(id))
 			{
 				hide(obj);
+				if (LAVA_EFFECT_IDS.contains(id) && obj instanceof GameObject && loadingScene != null)
+				{
+					loadingScene.removeGameObject((GameObject) obj);
+				}
 				continue;
 			}
 			if (ICE_ROCKS.containsKey(id) && config.iceRocks() && obj instanceof GameObject)
@@ -1514,6 +1650,18 @@ public class NmzThemesPlugin extends Plugin
 			configManager.setConfiguration(HD_GROUP, HD_OBJECT_LIGHTS, saved);
 		}
 		configManager.unsetConfiguration(STATE_GROUP, STATE_SAVED);
+	}
+
+	private boolean is117HdEnabled()
+	{
+		for (Plugin plugin : pluginManager.getPlugins())
+		{
+			if (HD_PLUGIN_NAME.equals(plugin.getName()))
+			{
+				return pluginManager.isPluginEnabled(plugin);
+			}
+		}
+		return false;
 	}
 
 	private int currentRegion()
