@@ -25,8 +25,8 @@
 package com.zezizaza.nmzthemes;
 
 /**
- * Maps game colours to winter colours.
- * Game colours are 16-bit HSL: hue (6 bits), saturation (3 bits), lightness (7 bits).
+ * Maps game colors to winter colors.
+ * Game colors are 16-bit HSL: hue (6 bits), saturation (3 bits), lightness (7 bits).
  * Values outside 0..0xFFFF are special markers (hidden faces etc.) and are left alone.
  */
 final class WinterPalette
@@ -48,19 +48,68 @@ final class WinterPalette
 		}
 		int light = hsl & 127;
 		int newLight = 90 + light * 30 / 127;
-		return pack(SNOW_HUE, 1, newLight);
+		return pack(SNOW_HUE, 0, newLight);
 	}
 
-	/** Walls, rocks and scenery: pale icy blue, lighter than the original. */
+	/**
+	 * Walls, rocks and scenery: icy blue with a wide light-to-dark range, so shapes stay readable.
+	 * The original hue nudges the blue a little, so different materials don't all match.
+	 */
 	static int object(int hsl)
 	{
 		if (!isColor(hsl))
 		{
 			return hsl;
 		}
+		int hue = ICE_HUE - 3 + ((hsl >> 10) & 63) % 7;
 		int light = hsl & 127;
-		int newLight = 50 + light / 2;
-		return pack(ICE_HUE, 2, newLight);
+		int newLight = 12 + light * 95 / 127;
+		return pack(hue, 3, newLight);
+	}
+
+	/** Snow on the flat tops of rocks: bright white with a little shading. */
+	static int snowCap(int hsl)
+	{
+		if (!isColor(hsl))
+		{
+			return hsl;
+		}
+		int light = hsl & 127;
+		return pack(SNOW_HUE, 0, 100 + light * 27 / 127);
+	}
+
+	/** Green flame hue on the 0-63 wheel. */
+	private static final int GREEN_HUE = 21;
+
+	/**
+	 * Recolors unlit flame face colors in place. Keeps each face's lightness so the flame still has
+	 * a bright core; red and white alternates faces between the two.
+	 */
+	static void flame(short[] colors, FlameColor color)
+	{
+		if (colors == null || color == FlameColor.CLASSIC)
+		{
+			return;
+		}
+		for (int i = 0; i < colors.length; i++)
+		{
+			int hsl = colors[i] & 0xFFFF;
+			int light = hsl & 127;
+			int out;
+			if (color == FlameColor.GREEN)
+			{
+				out = pack(GREEN_HUE, 6, light);
+			}
+			else if (i % 2 == 0)
+			{
+				out = pack(0, 7, Math.min(light, 70));
+			}
+			else
+			{
+				out = pack(0, 0, Math.max(light, 110));
+			}
+			colors[i] = (short) out;
+		}
 	}
 
 	private static boolean isColor(int hsl)

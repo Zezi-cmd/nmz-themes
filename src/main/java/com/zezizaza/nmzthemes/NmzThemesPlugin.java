@@ -25,32 +25,55 @@
 package com.zezizaza.nmzthemes;
 
 import com.google.inject.Provides;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.inject.Inject;
+import javax.inject.Named;
 import lombok.extern.slf4j.Slf4j;
+import net.runelite.api.AnimationController;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.DecorativeObject;
 import net.runelite.api.GameObject;
 import net.runelite.api.GameState;
 import net.runelite.api.GroundObject;
+import net.runelite.api.ItemComposition;
 import net.runelite.api.Model;
+import net.runelite.api.ModelData;
+import net.runelite.api.ObjectComposition;
 import net.runelite.api.Player;
 import net.runelite.api.Renderable;
+import net.runelite.api.RuneLiteObject;
 import net.runelite.api.Scene;
 import net.runelite.api.SceneTileModel;
 import net.runelite.api.SceneTilePaint;
 import net.runelite.api.Tile;
+import net.runelite.api.TileObject;
 import net.runelite.api.WallObject;
+import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.events.CommandExecuted;
 import net.runelite.api.events.GameObjectSpawned;
+import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.PreMapLoad;
+import net.runelite.api.gameval.ItemID;
+import net.runelite.api.gameval.ObjectID;
+import net.runelite.client.RuneLite;
 import net.runelite.client.callback.ClientThread;
+import net.runelite.client.callback.RenderCallback;
+import net.runelite.client.callback.RenderCallbackManager;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ConfigChanged;
@@ -77,9 +100,168 @@ public class NmzThemesPlugin extends Plugin
 	@Inject
 	private ConfigManager configManager;
 
+	@Inject
+	private RenderCallbackManager renderCallbackManager;
+
+	@Inject
+	@Named("developerMode")
+	private boolean developerMode;
+
+	/** Wall torches in the arena that get swapped for candy canes. */
+	private static final Set<Integer> TORCH_IDS = Set.of(ObjectID.CAVE_TORCH);
+
 	/**
-	 * Original face colours of everything we changed, keyed by the colour array itself
-	 * (models can share arrays, so keying on the Model could recolour an array twice).
+	 * Hidden objects: lava bubbles (731, 3609) and lava fire (732), so the frozen lava is still, and
+	 * the blood scratch marks on the walls (655, 656, 657), which turned into purple smears.
+	 */
+	private static final Set<Integer> HIDE_IDS = Set.of(731, 732, 3609, 655, 656, 657);
+
+	/** "Ice covered boulder" model, used by objects 5037-5039 in the troll rescue area. */
+	private static final int ICE_BOULDER_MODEL = 4956;
+
+	/**
+	 * Arena rocks swapped for ice boulders, mapped to the boulder size (128 = 1 tile). Sizes match
+	 * how the game itself uses the boulder: 128 for 1-tile rocks, 256 for 2x2 rockslides.
+	 */
+	private static final Map<Integer, Integer> ICE_ROCKS = Map.of(
+		10782, 128, 10783, 128, 10784, 128, 10785, 128,
+		12584, 256, 12585, 256,
+		12576, 128);
+
+	/** Ice stalagmite model, used by object 51301 (ice03_shard01_stalagmite01). */
+	private static final int ICE_STALAGMITE_MODEL = 52467;
+
+	/** The arena stalagmite, swapped for the ice stalagmite. */
+	private static final int STALAGMITE_ID = 12576;
+
+	/**
+	 * Rock spots found at map load: {localX, localY, plane, orientation, width, height}. Width and
+	 * height come from the original rock, so the boulder covers the same space (power-ups spawn
+	 * right next to these rocks and would end up inside a bigger boulder).
+	 */
+	private final List<RockSpot> rockSpots = new ArrayList<>();
+	private final List<RuneLiteObject> iceRocks = new ArrayList<>();
+
+	/**
+	 * Objects no boulder may cover: the plinth (26267) and the potion on it (26276), plus the
+	 * power-ups Zapper, Power surge, Recurrent damage and Ultimate force (26256, 26264-26266).
+	 */
+	private static final Set<Integer> KEEP_CLEAR_IDS = Set.of(26267, 26276, 26256, 26264, 26265, 26266);
+	/** Half a tile: boulders stop at the edge of a keep-clear object's tile, plus a small gap. */
+	private static final int CLEARANCE = 64 + 8;
+	/** A boulder squeezed narrower than this would look odd; the original rubble stays instead. */
+	private static final int MIN_BOULDER_WIDTH = 48;
+	/** Spots of keep-clear objects in this scene: {localX, localY}. */
+	private final List<int[]> keepClear = new ArrayList<>();
+	/** Dev counts: rocks swapped at map load vs. caught after the scene loaded. */
+	private int rocksAtLoad;
+	private int rocksAfterLoad;
+
+	/** One arena rock and the ice boulder standing in for it. */
+	private static final class RockSpot
+	{
+		final long hash;
+		final int x;
+		final int y;
+		final int plane;
+		final int orientation;
+		final int width;
+		final int height;
+		final int model;
+		RuneLiteObject boulder;
+		/** Too close to a plinth, potion or power-up: no boulder, original rubble stays. */
+		boolean blocked;
+
+		RockSpot(long hash, int x, int y, int plane, int orientation, int width, int height, int model)
+		{
+			this.model = model;
+			this.hash = hash;
+			this.x = x;
+			this.y = y;
+			this.plane = plane;
+			this.orientation = orientation;
+			this.width = width;
+			this.height = height;
+		}
+	}
+	private final Map<Long, Model> boulderModels = new ConcurrentHashMap<>();
+	/** Replacement model sizes before scaling, per model ID: {width, height}. */
+	private final Map<Integer, float[]> modelSizes = new ConcurrentHashMap<>();
+
+	/** The cave torch model (object 198). Its shape sets the canes' height, lean and mounting height. */
+	private static final int TORCH_MODEL = 2257;
+	/** Cane length as a share of the torch's height (the torch's own flame is part of its height). */
+	private static final float CANE_SHARE_OF_TORCH = 0.75f;
+
+	/** Extra quarter turns applied to every candy cane, to make the hook face the arena. */
+	private static final int CANE_TURN = 2;
+
+	/** How far past the torch's base the cane is pushed into the wall, so it looks mounted. */
+	private static final int CANE_WALL_CLIP = 6;
+
+	/**
+	 * Cane shape measured from the torch model: length, lean (radians), base height above the floor
+	 * and how far the torch's base sits from its tile point toward the wall.
+	 */
+	private float caneLength;
+	private float caneLean;
+	private float caneBase;
+	private float caneWallDistance;
+	/** Top of the hook in each facing's model: {x, y, z}. The flame goes there. */
+	private float[][] caneApex;
+
+	/** How flat a face must be to hold snow (1 = perfectly flat). */
+	private static final float SNOW_FLATNESS = 0.6f;
+	/** Only faces in the top part of a model get snow (0.6 = upper 60%). */
+	private static final float SNOW_DEPTH = 0.6f;
+
+	/** Lava floor textures, swapped for the ice texture. */
+	private static final Set<Integer> LAVA_TEXTURES = Set.of(31, 40, 56, 57);
+	private static final int ICE_TEXTURE = 91;
+
+	/** Torch spots found at map load: {localX, localY, plane, quarterTurns, wallOffsetX, wallOffsetY}. */
+	private final List<int[]> torchSpots = new ArrayList<>();
+	private final List<RuneLiteObject> canes = new ArrayList<>();
+	/** Candy cane models for each of the 4 facings. */
+	private Model[] caneModels;
+
+	/** Small torch flame from the Viking longhall (object 4192): model 2261 with the "fire" animation. */
+	private static final int FLAME_MODEL = 2261;
+	private static final int FIRE_ANIMATION = 475;
+	/**
+	 * Flame size, same as object 4192 uses (128 = full size). Height must stay 128: the fire animation
+	 * moves the sparks by fixed amounts, so a shorter flame leaves the sparks floating above it.
+	 */
+	private static final int FLAME_WIDTH = 80;
+	private static final int FLAME_HEIGHT = 128;
+	/** How far down from the cane top the flame starts, so it touches the hook. */
+	private static final int FLAME_DROP = 10;
+	private final List<RuneLiteObject> flames = new ArrayList<>();
+	private Model flameModel;
+
+	/**
+	 * Hashes of the torches to hide. Kept until the next scene has fully loaded, so torches don't
+	 * flash back while the dream is still on screen during the loading screen.
+	 */
+	private final Set<Long> hiddenObjects = ConcurrentHashMap.newKeySet();
+	private final Set<Long> sceneHidden = ConcurrentHashMap.newKeySet();
+
+	/** Dev: the arena scan is written once per session, the first time a themed dream loads. */
+	private boolean scanned;
+
+	/** Hides the real torches while the candy canes stand in for them. */
+	private final RenderCallback hideTorches = new RenderCallback()
+	{
+		@Override
+		public boolean drawObject(Scene scene, TileObject object)
+		{
+			return !hiddenObjects.contains(object.getHash());
+		}
+	};
+
+	/**
+	 * Original face colors of everything we changed, keyed by the color array itself
+	 * (models can share arrays, so keying on the Model could recolor an array twice).
 	 */
 	private final Map<int[], int[][]> originals = new IdentityHashMap<>();
 
@@ -96,6 +278,7 @@ public class NmzThemesPlugin extends Plugin
 	protected void startUp()
 	{
 		regions = parseRegions(config.regionIds());
+		renderCallbackManager.register(hideTorches);
 		clientThread.invoke(this::reloadScene);
 	}
 
@@ -103,11 +286,44 @@ public class NmzThemesPlugin extends Plugin
 	protected void shutDown()
 	{
 		themeActive = false;
+		renderCallbackManager.unregister(hideTorches);
+		hiddenObjects.clear();
 		clientThread.invoke(() ->
 		{
+			despawnCanes();
 			restoreModels();
 			reloadScene();
 		});
+	}
+
+	@Subscribe
+	public void onGameStateChanged(GameStateChanged event)
+	{
+		if (event.getGameState() == GameState.LOGGED_IN)
+		{
+			// The new scene is on screen now, so only its own torches stay hidden.
+			hiddenObjects.retainAll(sceneHidden);
+			despawnCanes();
+			if (themeActive && config.candyCanes())
+			{
+				spawnCanes();
+			}
+			if (themeActive)
+			{
+				rocksAfterLoad += catchMissedRocks();
+				findKeepClear();
+				spawnIceRocks();
+				if (developerMode)
+				{
+					chat("Rocks: " + rocksAtLoad + " swapped at load, " + rocksAfterLoad + " caught after load");
+				}
+			}
+			if (developerMode && themeActive && !scanned)
+			{
+				scanned = true;
+				scanScene();
+			}
+		}
 	}
 
 	@Subscribe
@@ -120,6 +336,8 @@ public class NmzThemesPlugin extends Plugin
 		regions = parseRegions(config.regionIds());
 		clientThread.invoke(() ->
 		{
+			flameModel = null;
+			caneModels = null;
 			restoreModels();
 			reloadScene();
 		});
@@ -130,6 +348,21 @@ public class NmzThemesPlugin extends Plugin
 	{
 		Scene scene = event.getScene();
 		themeActive = config.theme() != NmzTheme.OFF && sceneTouchesRegions(scene);
+		synchronized (torchSpots)
+		{
+			torchSpots.clear();
+		}
+		synchronized (rockSpots)
+		{
+			rockSpots.clear();
+		}
+		synchronized (keepClear)
+		{
+			keepClear.clear();
+		}
+		rocksAtLoad = 0;
+		rocksAfterLoad = 0;
+		sceneHidden.clear();
 		if (!themeActive)
 		{
 			// Leaving the dream: put shared models back so scenery elsewhere looks normal.
@@ -137,7 +370,7 @@ public class NmzThemesPlugin extends Plugin
 			return;
 		}
 
-		for (Tile[][] plane : scene.getTiles())
+		for (Tile[][] plane : scene.getExtendedTiles())
 		{
 			for (Tile[] row : plane)
 			{
@@ -155,16 +388,39 @@ public class NmzThemesPlugin extends Plugin
 	@Subscribe
 	public void onGameObjectSpawned(GameObjectSpawned event)
 	{
-		if (themeActive && config.recolorObjects())
+		if (!themeActive)
 		{
-			themeRenderable(event.getGameObject().getRenderable(), false);
+			return;
+		}
+		GameObject obj = event.getGameObject();
+		if (KEEP_CLEAR_IDS.contains(obj.getId()))
+		{
+			keepClear(obj);
+		}
+		if (ICE_ROCKS.containsKey(obj.getId()) && config.iceRocks() && !sceneHidden.contains(obj.getHash())
+			&& client.getGameState() == GameState.LOGGED_IN)
+		{
+			// A rock that showed up after loading: swap it right away.
+			spawnBoulder(addRock(obj));
+			rocksAfterLoad++;
+			return;
+		}
+		if (config.recolorObjects())
+		{
+			themeRenderable(obj.getRenderable(), false);
 		}
 	}
+
 
 	@Subscribe
 	public void onCommandExecuted(CommandExecuted event)
 	{
 		String cmd = event.getCommand();
+		if (developerMode && "nmzscan".equalsIgnoreCase(cmd))
+		{
+			scanScene();
+			return;
+		}
 		if (!"nmzregion".equalsIgnoreCase(cmd) && !"nmzhere".equalsIgnoreCase(cmd))
 		{
 			return;
@@ -199,23 +455,44 @@ public class NmzThemesPlugin extends Plugin
 
 	private void themeTile(Tile tile)
 	{
+		findSwaps(tile);
+
 		if (config.recolorGround())
 		{
 			SceneTilePaint paint = tile.getSceneTilePaint();
 			if (paint != null)
 			{
-				paint.setSwColor(WinterPalette.ground(paint.getSwColor()));
+				if (LAVA_TEXTURES.contains(paint.getTexture()))
+				{
+					// Frozen lava: ice texture over the original shading (white colors wash it out).
+					paint.setTexture(ICE_TEXTURE);
+				}
+				else if (paint.getTexture() == -1)
+				{
+					paint.setSwColor(WinterPalette.ground(paint.getSwColor()));
 				paint.setSeColor(WinterPalette.ground(paint.getSeColor()));
 				paint.setNwColor(WinterPalette.ground(paint.getNwColor()));
-				paint.setNeColor(WinterPalette.ground(paint.getNeColor()));
+					paint.setNeColor(WinterPalette.ground(paint.getNeColor()));
+				}
 			}
 
 			SceneTileModel tileModel = tile.getSceneTileModel();
 			if (tileModel != null)
 			{
-				groundColors(tileModel.getTriangleColorA());
-				groundColors(tileModel.getTriangleColorB());
-				groundColors(tileModel.getTriangleColorC());
+				int[] textures = tileModel.getTriangleTextureId();
+				groundColors(tileModel.getTriangleColorA(), textures);
+				groundColors(tileModel.getTriangleColorB(), textures);
+				groundColors(tileModel.getTriangleColorC(), textures);
+				if (textures != null)
+				{
+					for (int i = 0; i < textures.length; i++)
+					{
+						if (LAVA_TEXTURES.contains(textures[i]))
+						{
+							textures[i] = ICE_TEXTURE;
+						}
+					}
+				}
 			}
 		}
 
@@ -253,7 +530,8 @@ public class NmzThemesPlugin extends Plugin
 		}
 	}
 
-	private static void groundColors(int[] colors)
+	/** Snows the tile triangles, skipping lava triangles (they keep their shading under the ice texture). */
+	private static void groundColors(int[] colors, int[] textures)
 	{
 		if (colors == null)
 		{
@@ -261,6 +539,11 @@ public class NmzThemesPlugin extends Plugin
 		}
 		for (int i = 0; i < colors.length; i++)
 		{
+			if (textures != null && i < textures.length && textures[i] != -1)
+			{
+				// Textured triangles hold shading, not a color; leave them alone.
+				continue;
+			}
 			colors[i] = WinterPalette.ground(colors[i]);
 		}
 	}
@@ -302,24 +585,622 @@ public class NmzThemesPlugin extends Plugin
 		}
 		synchronized (originals)
 		{
-			recolorOnce(c1);
-			recolorOnce(c2);
-			recolorOnce(c3);
+			if (originals.containsKey(c1))
+			{
+				return;
+			}
+			boolean[] snow = snowyFaces(model);
+			short[] faceTextures = model.getFaceTextures();
+			for (int[] colors : new int[][]{c1, c2, c3})
+			{
+				if (originals.containsKey(colors))
+				{
+					continue;
+				}
+				originals.put(colors, new int[][]{colors.clone()});
+				for (int i = 0; i < colors.length; i++)
+				{
+					if (faceTextures != null && i < faceTextures.length && faceTextures[i] != -1)
+					{
+						// Textured faces hold shading, not a color; leave them alone.
+						continue;
+					}
+					boolean cap = snow != null && i < snow.length && snow[i];
+					colors[i] = cap ? WinterPalette.snowCap(colors[i]) : WinterPalette.object(colors[i]);
+				}
+			}
 		}
 	}
 
-	/** Recolours an array unless we already did; keeps a copy to restore later. */
-	private void recolorOnce(int[] colors)
+	/**
+	 * Finds the faces that should carry snow: roughly flat faces in the upper part of the model,
+	 * like the tops of rocks. Returns null if the model has no usable geometry.
+	 */
+	private static boolean[] snowyFaces(Model model)
 	{
-		if (originals.containsKey(colors))
+		float[] vx = model.getVerticesX();
+		float[] vy = model.getVerticesY();
+		float[] vz = model.getVerticesZ();
+		int[] f1 = model.getFaceIndices1();
+		int[] f2 = model.getFaceIndices2();
+		int[] f3 = model.getFaceIndices3();
+		int faces = model.getFaceCount();
+		if (vx == null || vy == null || vz == null || f1 == null || f2 == null || f3 == null)
+		{
+			return null;
+		}
+
+		// Y points down in the game: the top of the model is the smallest Y.
+		float top = Float.MAX_VALUE;
+		float bottom = -Float.MAX_VALUE;
+		for (int v = 0; v < model.getVerticesCount(); v++)
+		{
+			top = Math.min(top, vy[v]);
+			bottom = Math.max(bottom, vy[v]);
+		}
+		float cutoff = top + (bottom - top) * SNOW_DEPTH;
+
+		boolean[] snow = new boolean[faces];
+		for (int i = 0; i < faces; i++)
+		{
+			int a = f1[i];
+			int b = f2[i];
+			int c = f3[i];
+			float ux = vx[b] - vx[a];
+			float uy = vy[b] - vy[a];
+			float uz = vz[b] - vz[a];
+			float wx = vx[c] - vx[a];
+			float wy = vy[c] - vy[a];
+			float wz = vz[c] - vz[a];
+			float nx = uy * wz - uz * wy;
+			float ny = uz * wx - ux * wz;
+			float nz = ux * wy - uy * wx;
+			float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+			float avgY = (vy[a] + vy[b] + vy[c]) / 3;
+			snow[i] = len > 0 && Math.abs(ny) / len > SNOW_FLATNESS && avgY <= cutoff;
+		}
+		return snow;
+	}
+
+	/**
+	 * Finds objects on this tile to hide or replace: torches (candy canes), rocks (ice boulders)
+	 * and lava effects (hidden).
+	 */
+	private void findSwaps(Tile tile)
+	{
+		TileObject[] objects = {tile.getWallObject(), tile.getDecorativeObject(), tile.getGroundObject()};
+		List<TileObject> all = new ArrayList<>(Arrays.asList(objects));
+		Collections.addAll(all, tile.getGameObjects());
+		for (TileObject obj : all)
+		{
+			if (obj == null)
+			{
+				continue;
+			}
+			int id = obj.getId();
+			if (HIDE_IDS.contains(id))
+			{
+				hide(obj);
+				continue;
+			}
+			if (ICE_ROCKS.containsKey(id) && config.iceRocks() && obj instanceof GameObject)
+			{
+				addRock((GameObject) obj);
+				rocksAtLoad++;
+				continue;
+			}
+			if (!TORCH_IDS.contains(id) || !config.candyCanes())
+			{
+				continue;
+			}
+			LocalPoint lp = obj.getLocalLocation();
+			int x = lp.getX();
+			int y = lp.getY();
+			int offX = 0;
+			int offY = 0;
+			if (obj instanceof DecorativeObject)
+			{
+				// Wall decorations sit offset from the tile center, toward the wall.
+				offX = ((DecorativeObject) obj).getXOffset();
+				offY = ((DecorativeObject) obj).getYOffset();
+				x += offX;
+				y += offY;
+			}
+			int turns;
+			if (obj instanceof GameObject)
+			{
+				turns = ((GameObject) obj).getOrientation() / 512;
+			}
+			else if (obj instanceof WallObject)
+			{
+				turns = (((WallObject) obj).getConfig() >> 6) & 3;
+			}
+			else if (obj instanceof DecorativeObject)
+			{
+				turns = (((DecorativeObject) obj).getConfig() >> 6) & 3;
+			}
+			else
+			{
+				turns = (((GroundObject) obj).getConfig() >> 6) & 3;
+			}
+			hide(obj);
+			synchronized (torchSpots)
+			{
+				torchSpots.add(new int[]{x, y, obj.getPlane(), (turns + CANE_TURN) & 3, offX, offY});
+			}
+		}
+	}
+
+	private void hide(TileObject obj)
+	{
+		sceneHidden.add(obj.getHash());
+		hiddenObjects.add(obj.getHash());
+	}
+
+	/** Hides a rock and remembers its spot and size, so an ice boulder can replace it. */
+	private RockSpot addRock(GameObject obj)
+	{
+		hide(obj);
+		LocalPoint lp = obj.getLocalLocation();
+		int size = ICE_ROCKS.get(obj.getId());
+		int width = size;
+		int height = size / 2;
+		Renderable r = obj.getRenderable();
+		Model m = r instanceof Model ? (Model) r : null;
+		if (m != null)
+		{
+			int n = m.getVerticesCount();
+			width = (int) Math.max(extent(m.getVerticesX(), n), extent(m.getVerticesZ(), n));
+			height = (int) extent(m.getVerticesY(), n);
+		}
+		RockSpot spot = new RockSpot(obj.getHash(), lp.getX(), lp.getY(), obj.getPlane(),
+			obj.getOrientation(), width, height, rockModel(obj));
+		synchronized (rockSpots)
+		{
+			rockSpots.add(spot);
+		}
+		return spot;
+	}
+
+	/** Replacement model for a rock: the stalagmite becomes the ice stalagmite, the rest ice boulders. */
+	private static int rockModel(GameObject obj)
+	{
+		return obj.getId() == STALAGMITE_ID ? ICE_STALAGMITE_MODEL : ICE_BOULDER_MODEL;
+	}
+
+	/** Spawns a boulder for every rock spot that doesn't have one yet. */
+	private void spawnIceRocks()
+	{
+		synchronized (rockSpots)
+		{
+			for (RockSpot spot : rockSpots)
+			{
+				if (spot.boulder == null && !spot.blocked)
+				{
+					spawnBoulder(spot);
+				}
+			}
+		}
+	}
+
+	private void spawnBoulder(RockSpot spot)
+	{
+		int width = Math.min(spot.width, allowedWidth(spot));
+		if (width < MIN_BOULDER_WIDTH)
+		{
+			// No room next to a plinth, potion or power-up: keep the original rubble.
+			spot.blocked = true;
+			hiddenObjects.remove(spot.hash);
+			sceneHidden.remove(spot.hash);
+			return;
+		}
+		int height = spot.height * width / Math.max(1, spot.width);
+		Model model = boulderModel(spot.model, width, height);
+		if (model == null)
 		{
 			return;
 		}
-		originals.put(colors, new int[][]{colors.clone()});
-		for (int i = 0; i < colors.length; i++)
+		RuneLiteObject rock = client.createRuneLiteObject();
+		rock.setModel(model);
+		rock.setLocation(new LocalPoint(spot.x, spot.y, client.getTopLevelWorldView()), spot.plane);
+		rock.setOrientation(spot.orientation);
+		rock.setActive(true);
+		spot.boulder = rock;
+		iceRocks.add(rock);
+	}
+
+	/**
+	 * Second pass after the scene has loaded: swaps any arena rock the map-load pass didn't see.
+	 * Returns how many it caught.
+	 */
+	private int catchMissedRocks()
+	{
+		if (!config.iceRocks())
 		{
-			colors[i] = WinterPalette.object(colors[i]);
+			return 0;
 		}
+		int caught = 0;
+		for (Tile[][] plane : client.getTopLevelWorldView().getScene().getExtendedTiles())
+		{
+			for (Tile[] row : plane)
+			{
+				for (Tile tile : row)
+				{
+					if (tile == null)
+					{
+						continue;
+					}
+					for (GameObject obj : tile.getGameObjects())
+					{
+						if (obj != null && ICE_ROCKS.containsKey(obj.getId()) && !sceneHidden.contains(obj.getHash()))
+						{
+							addRock(obj);
+							caught++;
+						}
+					}
+				}
+			}
+		}
+		return caught;
+	}
+
+	/**
+	 * How wide a boulder at this spot may be without reaching a plinth, potion or power-up tile.
+	 * Returns the rock's own width when nothing is close.
+	 */
+	private int allowedWidth(RockSpot spot)
+	{
+		int allowed = spot.width;
+		synchronized (keepClear)
+		{
+			for (int[] k : keepClear)
+			{
+				int dist = Math.max(Math.abs(spot.x - k[0]), Math.abs(spot.y - k[1]));
+				allowed = Math.min(allowed, 2 * (dist - CLEARANCE));
+			}
+		}
+		return allowed;
+	}
+
+	/**
+	 * A plinth, potion or power-up is here: remove any boulder that would reach it and show the
+	 * original rubble instead, like the normal game.
+	 */
+	private void keepClear(GameObject obj)
+	{
+		LocalPoint p = obj.getLocalLocation();
+		synchronized (keepClear)
+		{
+			keepClear.add(new int[]{p.getX(), p.getY()});
+		}
+		synchronized (rockSpots)
+		{
+			for (RockSpot spot : rockSpots)
+			{
+				if (spot.boulder != null && allowedWidth(spot) < spot.width)
+				{
+					// Too big for the space next to it now: rebuild it smaller (or drop it).
+					spot.boulder.setActive(false);
+					iceRocks.remove(spot.boulder);
+					spot.boulder = null;
+					spawnBoulder(spot);
+				}
+			}
+		}
+	}
+
+	/** Finds keep-clear objects already in the scene (they can spawn before the rocks are swapped). */
+	private void findKeepClear()
+	{
+		for (Tile[][] plane : client.getTopLevelWorldView().getScene().getExtendedTiles())
+		{
+			for (Tile[] row : plane)
+			{
+				for (Tile tile : row)
+				{
+					if (tile == null)
+					{
+						continue;
+					}
+					for (GameObject obj : tile.getGameObjects())
+					{
+						if (obj != null && KEEP_CLEAR_IDS.contains(obj.getId()))
+						{
+							keepClear(obj);
+						}
+					}
+				}
+			}
+		}
+	}
+
+
+	/**
+	 * Replacement model scaled to a rock's width and height. Very flat rocks become low snowy
+	 * mounds, but never flatter than half as tall as wide. Sizes are rounded to steps of 8 so
+	 * models are shared.
+	 */
+	private Model boulderModel(int modelId, int width, int height)
+	{
+		float[] size = modelSizes.computeIfAbsent(modelId, id ->
+		{
+			ModelData base = client.loadModelData(id);
+			if (base == null)
+			{
+				return null;
+			}
+			int n = base.getVerticesCount();
+			return new float[]{
+				Math.max(1f, Math.max(extent(base.getVerticesX(), n), extent(base.getVerticesZ(), n))),
+				Math.max(1f, extent(base.getVerticesY(), n))};
+		});
+		if (size == null)
+		{
+			return null;
+		}
+		int sx = Math.max(8, Math.round(width * 128f / size[0] / 8) * 8);
+		int sy = Math.max(sx / 2, Math.round(height * 128f / size[1] / 8) * 8);
+		long key = (long) modelId << 32 | (long) sx << 16 | sy;
+		return boulderModels.computeIfAbsent(key, k ->
+		{
+			ModelData data = client.loadModelData(modelId);
+			return data == null ? null : data.shallowCopy().cloneVertices().scale(sx, sy, sx).light();
+		});
+	}
+
+	private void spawnCanes()
+	{
+		if (caneModels == null)
+		{
+			caneModels = buildCaneModels();
+			if (caneModels == null)
+			{
+				log.debug("Candy cane model failed to load");
+				return;
+			}
+		}
+		synchronized (torchSpots)
+		{
+			for (int[] spot : torchSpots)
+			{
+				RuneLiteObject cane = client.createRuneLiteObject();
+				cane.setModel(caneModels[spot[3]]);
+				cane.setLocation(new LocalPoint(spot[0], spot[1], client.getTopLevelWorldView()), spot[2]);
+				cane.setActive(true);
+				canes.add(cane);
+				spawnFlame(cane, caneApex[spot[3]]);
+			}
+		}
+	}
+
+	/**
+	 * Puts a looping flame on the top of a candy cane's hook. Model x and z line up with the scene's
+	 * local x and y, so the hook top from the model is also the offset from the cane's spot.
+	 */
+	private void spawnFlame(RuneLiteObject cane, float[] apex)
+	{
+		if (flameModel == null)
+		{
+			ModelData data = client.loadModelData(FLAME_MODEL);
+			if (data == null)
+			{
+				return;
+			}
+			data = data.shallowCopy().cloneVertices().cloneColors().scale(FLAME_WIDTH, FLAME_HEIGHT, FLAME_WIDTH);
+			WinterPalette.flame(data.getFaceColors(), config.flameColor());
+			flameModel = data.light();
+		}
+		RuneLiteObject flame = client.createRuneLiteObject();
+		flame.setModel(flameModel);
+		flame.setLocation(cane.getLocation().plus(Math.round(apex[0]), Math.round(apex[2])), cane.getLevel());
+		// apex[1] is negative (Y points down), so adding it raises the flame to the hook top.
+		flame.setZ(cane.getZ() + Math.round(apex[1]) + FLAME_DROP);
+		AnimationController fire = new AnimationController(client, FIRE_ANIMATION);
+		fire.setOnFinished(AnimationController::loop);
+		flame.setAnimationController(fire);
+		flame.setActive(true);
+		flames.add(flame);
+	}
+
+	private void despawnCanes()
+	{
+		for (RuneLiteObject cane : canes)
+		{
+			cane.setActive(false);
+		}
+		canes.clear();
+		for (RuneLiteObject flame : flames)
+		{
+			flame.setActive(false);
+		}
+		flames.clear();
+		for (RuneLiteObject rock : iceRocks)
+		{
+			rock.setActive(false);
+		}
+		iceRocks.clear();
+	}
+
+	/**
+	 * Measures the cave torch model: how tall it is, how far it leans out from the wall and how high
+	 * its base sits. The canes copy that so they hang on the wall like the torches did.
+	 */
+	private boolean measureTorch()
+	{
+		ModelData torch = client.loadModelData(TORCH_MODEL);
+		if (torch == null)
+		{
+			return false;
+		}
+		int n = torch.getVerticesCount();
+		float[] xs = torch.getVerticesX();
+		float[] ys = torch.getVerticesY();
+		float[] zs = torch.getVerticesZ();
+		float top = min(ys, n);
+		float height = extent(ys, n);
+		float bottom = top + height;
+
+		// Lean: middle of the top quarter of vertices vs middle of the bottom quarter.
+		float[] hi = band(xs, ys, zs, n, top, top + height / 4);
+		float[] lo = band(xs, ys, zs, n, bottom - height / 4, bottom);
+		float lean = (float) Math.hypot(hi[0] - lo[0], hi[1] - lo[1]);
+		float rise = (bottom - height / 8) - (top + height / 8);
+
+		caneLength = height * CANE_SHARE_OF_TORCH;
+		caneLean = (float) Math.atan2(lean, Math.max(1f, rise));
+		caneBase = Math.max(0f, -bottom);
+		caneWallDistance = (float) Math.hypot(lo[0], lo[1]);
+		if (developerMode)
+		{
+			chat(String.format("Torch: height %.0f, lean %.0f deg, base %.0f up, %.0f from tile point",
+				height, Math.toDegrees(caneLean), caneBase, caneWallDistance));
+		}
+		return true;
+	}
+
+	/** Average x and z of the vertices whose y is between lo and hi. */
+	private static float[] band(float[] xs, float[] ys, float[] zs, int n, float lo, float hi)
+	{
+		float sx = 0;
+		float sz = 0;
+		int count = 0;
+		for (int i = 0; i < n; i++)
+		{
+			if (ys[i] >= lo && ys[i] <= hi)
+			{
+				sx += xs[i];
+				sz += zs[i];
+				count++;
+			}
+		}
+		return count == 0 ? new float[]{0, 0} : new float[]{sx / count, sz / count};
+	}
+
+	/**
+	 * Builds the candy canes from the Christmas 2018 candy cane item model. Item models can lie flat,
+	 * so the longest axis is turned upright. The cane is then sized, leaned out toward its hook and
+	 * raised to match the torch it replaces. Returns one model per facing.
+	 */
+	private Model[] buildCaneModels()
+	{
+		if (!measureTorch())
+		{
+			return null;
+		}
+		ItemComposition item = client.getItemDefinition(ItemID.XMAS18_CANDYCANE);
+		ModelData data = client.loadModelData(item.getInventoryModel());
+		if (data == null)
+		{
+			return null;
+		}
+		data = data.shallowCopy().cloneVertices();
+		float[] xs = data.getVerticesX();
+		float[] ys = data.getVerticesY();
+		float[] zs = data.getVerticesZ();
+		int n = data.getVerticesCount();
+
+		float ex = extent(xs, n);
+		float ey = extent(ys, n);
+		float ez = extent(zs, n);
+		for (int i = 0; i < n; i++)
+		{
+			if (ex > ey && ex >= ez)
+			{
+				// Rotate 90 degrees about Z so X becomes vertical.
+				float x = xs[i];
+				xs[i] = -ys[i];
+				ys[i] = x;
+			}
+			else if (ez > ey && ez > ex)
+			{
+				// Rotate 90 degrees about X so Z becomes vertical.
+				float z = zs[i];
+				zs[i] = -ys[i];
+				ys[i] = z;
+			}
+		}
+
+		// Size it, and put the bottom of the shaft at the origin. Y points down in the game.
+		float minY = min(ys, n);
+		float tall = Math.max(1f, extent(ys, n));
+		float maxY = minY + tall;
+		float scale = caneLength / tall;
+		float[] base = band(xs, ys, zs, n, maxY - tall / 5, maxY);
+		for (int i = 0; i < n; i++)
+		{
+			xs[i] = (xs[i] - base[0]) * scale;
+			ys[i] = (ys[i] - maxY) * scale;
+			zs[i] = (zs[i] - base[1]) * scale;
+		}
+
+		// The hook points from the shaft toward the top's sideways bulge. Lean the cane that way, so
+		// once it is turned to face the arena, it leans out from the wall like the torch.
+		float[] hook = band(xs, ys, zs, n, -caneLength, -caneLength * 0.8f);
+		float hookLen = (float) Math.hypot(hook[0], hook[1]);
+		float dx = hookLen > 0 ? hook[0] / hookLen : 0;
+		float dz = hookLen > 0 ? hook[1] / hookLen : 0;
+		float cos = (float) Math.cos(caneLean);
+		float sin = (float) Math.sin(caneLean);
+		for (int i = 0; i < n; i++)
+		{
+			float up = -ys[i];
+			float along = xs[i] * dx + zs[i] * dz;
+			float newAlong = along * cos + up * sin;
+			float newUp = up * cos - along * sin;
+			xs[i] += (newAlong - along) * dx;
+			zs[i] += (newAlong - along) * dz;
+			// Raise it to where the torch was mounted, and push it back against the wall
+			// (the wall is on the side away from the hook).
+			ys[i] = -(newUp + caneBase);
+			xs[i] -= dx * (caneWallDistance + CANE_WALL_CLIP);
+			zs[i] -= dz * (caneWallDistance + CANE_WALL_CLIP);
+		}
+
+		Model[] models = new Model[4];
+		caneApex = new float[4][];
+		for (int turns = 0; turns < 4; turns++)
+		{
+			ModelData copy = data.shallowCopy().cloneVertices();
+			for (int t = 0; t < turns; t++)
+			{
+				copy.rotateY90Ccw();
+			}
+			// Read the hook's top from the turned model itself, so the flame follows every facing.
+			float[] cy = copy.getVerticesY();
+			int top = 0;
+			for (int i = 1; i < n; i++)
+			{
+				if (cy[i] < cy[top])
+				{
+					top = i;
+				}
+			}
+			caneApex[turns] = new float[]{copy.getVerticesX()[top], cy[top], copy.getVerticesZ()[top]};
+			models[turns] = copy.light();
+		}
+		return models;
+	}
+
+	private static float min(float[] v, int n)
+	{
+		float m = Float.MAX_VALUE;
+		for (int i = 0; i < n; i++)
+		{
+			m = Math.min(m, v[i]);
+		}
+		return m;
+	}
+
+	private static float extent(float[] v, int n)
+	{
+		float lo = Float.MAX_VALUE;
+		float hi = -Float.MAX_VALUE;
+		for (int i = 0; i < n; i++)
+		{
+			lo = Math.min(lo, v[i]);
+			hi = Math.max(hi, v[i]);
+		}
+		return n == 0 ? 0 : hi - lo;
 	}
 
 	private void restoreModels()
@@ -381,6 +1262,100 @@ public class NmzThemesPlugin extends Plugin
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Dev helper: writes every object ID in the loaded scene (with name, type and count) and every
+	 * floor texture to .runelite/nmz-themes-scan.txt, so we can pick replacement models.
+	 */
+	private void scanScene()
+	{
+		Map<String, Integer> counts = new TreeMap<>();
+		Scene scene = client.getTopLevelWorldView().getScene();
+		for (Tile[][] plane : scene.getExtendedTiles())
+		{
+			for (Tile[] row : plane)
+			{
+				for (Tile tile : row)
+				{
+					if (tile == null)
+					{
+						continue;
+					}
+					List<TileObject> all = new ArrayList<>(Arrays.asList(
+						tile.getWallObject(), tile.getDecorativeObject(), tile.getGroundObject()));
+					Collections.addAll(all, tile.getGameObjects());
+					for (TileObject obj : all)
+					{
+						if (obj == null)
+						{
+							continue;
+						}
+						ObjectComposition def = client.getObjectDefinition(obj.getId());
+						String type;
+						Renderable r;
+						int turns;
+						if (obj instanceof GameObject)
+						{
+							type = "game";
+							r = ((GameObject) obj).getRenderable();
+							turns = ((GameObject) obj).getOrientation() / 512;
+						}
+						else if (obj instanceof WallObject)
+						{
+							type = "wall";
+							r = ((WallObject) obj).getRenderable1();
+							turns = (((WallObject) obj).getConfig() >> 6) & 3;
+						}
+						else if (obj instanceof DecorativeObject)
+						{
+							type = "decorative";
+							r = ((DecorativeObject) obj).getRenderable();
+							turns = (((DecorativeObject) obj).getConfig() >> 6) & 3;
+						}
+						else
+						{
+							type = "ground";
+							r = ((GroundObject) obj).getRenderable();
+							turns = (((GroundObject) obj).getConfig() >> 6) & 3;
+						}
+						type += " | turns " + turns + " | " + (r instanceof Model ? "model" : "animated/other");
+						String key = "object " + obj.getId() + " | " + type + " | " + (def == null ? "?" : def.getName());
+						counts.merge(key, 1, Integer::sum);
+					}
+					SceneTilePaint paint = tile.getSceneTilePaint();
+					if (paint != null && paint.getTexture() != -1)
+					{
+						counts.merge("texture " + paint.getTexture() + " | paint | sw color " + paint.getSwColor(),
+							1, Integer::sum);
+					}
+					SceneTileModel model = tile.getSceneTileModel();
+					if (model != null && model.getTriangleTextureId() != null)
+					{
+						for (int t : model.getTriangleTextureId())
+						{
+							if (t != -1)
+							{
+								counts.merge("texture " + t + " | tile model", 1, Integer::sum);
+							}
+						}
+					}
+				}
+			}
+		}
+
+		StringBuilder sb = new StringBuilder("region " + currentRegion() + "\n");
+		counts.forEach((k, v) -> sb.append(k).append(" | x").append(v).append('\n'));
+		File out = new File(RuneLite.RUNELITE_DIR, "nmz-themes-scan.txt");
+		try
+		{
+			Files.write(out.toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
+			chat("Scan saved: " + counts.size() + " entries to " + out.getName());
+		}
+		catch (IOException e)
+		{
+			chat("Scan failed: " + e.getMessage());
+		}
 	}
 
 	private int currentRegion()

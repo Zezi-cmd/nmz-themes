@@ -47,7 +47,7 @@ public interface NmzThemesConfig extends Config
 
 	@ConfigItem(
 		keyName = "recolorGround",
-		name = "Recolour ground",
+		name = "Recolor ground",
 		description = "Turn the arena floor into snow",
 		position = 1
 	)
@@ -58,7 +58,7 @@ public interface NmzThemesConfig extends Config
 
 	@ConfigItem(
 		keyName = "recolorObjects",
-		name = "Recolour scenery",
+		name = "Recolor scenery",
 		description = "Turn walls, rocks and scenery icy",
 		position = 2
 	)
@@ -68,13 +68,48 @@ public interface NmzThemesConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "candyCanes",
+		name = "Candy cane torches",
+		description = "Replace the wall torches with candy canes",
+		position = 3
+	)
+	default boolean candyCanes()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "flameColor",
+		name = "Cane flame color",
+		description = "Color of the flames on the candy canes",
+		position = 4
+	)
+	default FlameColor flameColor()
+	{
+		return FlameColor.GREEN;
+	}
+
+	@ConfigItem(
+		keyName = "iceRocks",
+		name = "Ice rocks",
+		description = "Replace the arena rocks with ice",
+		position = 5
+	)
+	default boolean iceRocks()
+	{
+		return true;
+	}
+
+	@ConfigItem(
 		keyName = REGION_IDS_KEY,
 		name = "Arena region IDs",
-		description = "Comma-separated region IDs where the theme applies. Type ::nmzregion inside a dream to see the ID, or ::nmzhere to add it.",
+		description = "Comma-separated region IDs where the theme applies."
+			+ " Type ::nmzregion inside a dream to see the ID, or ::nmzhere to add it.",
 		position = 10
 	)
 	default String regionIds()
 	{
-		return "";
+		// 9033 = the NMZ dream arena (checked in game with ::nmzregion).
+		return "9033";
 	}
 }
