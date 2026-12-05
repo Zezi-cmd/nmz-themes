@@ -107,6 +107,18 @@ public class NmzThemesPlugin extends Plugin
 	@Named("developerMode")
 	private boolean developerMode;
 
+	/** 117 HD's config group and its "Object lights" setting (from 117 HD's HdPluginConfig). */
+	private static final String HD_GROUP = "hd";
+	private static final String HD_OBJECT_LIGHTS = "objectLights";
+	/**
+	 * Our record of the player's own 117 HD value while it is paused. Kept in its own group so
+	 * writing it doesn't fire this plugin's config handler, and saved so it is restored even if
+	 * the client closes inside a dream.
+	 */
+	private static final String STATE_GROUP = "nmzthemesHdState";
+	private static final String STATE_SAVED = "objectLights";
+	private static final String UNSET = "__unset__";
+
 	/** Wall torches in the arena that get swapped for candy canes. */
 	private static final Set<Integer> TORCH_IDS = Set.of(ObjectID.CAVE_TORCH);
 
@@ -146,6 +158,21 @@ public class NmzThemesPlugin extends Plugin
 	 * Objects no boulder may cover: the plinth (26267) and the potion on it (26276), plus the
 	 * power-ups Zapper, Power surge, Recurrent damage and Ultimate force (26256, 26264-26266).
 	 */
+	/** The arena potion vial (nzone_arena_vial): gets a green crown and red glass, like the spectator potion. */
+	private static final int VIAL_ID = 26276;
+
+	/** How scenery is recolored: icy (with snow on top), vial (green crown), or snow bump (floor bits). */
+	private static final int STYLE_NORMAL = 0;
+	private static final int STYLE_VIAL = 1;
+	private static final int STYLE_BUMP = 2;
+	/** How much of the vial's height, from the top, is the crown. */
+	private static final float VIAL_CROWN_SHARE = 0.3f;
+	/** How much of the vial's height, from the bottom, is the base (kept as is). */
+	private static final float VIAL_BASE_SHARE = 0.21f;
+	private static final int VIAL_BASE = 0;
+	private static final int VIAL_CROWN = 1;
+	private static final int VIAL_BODY = 2;
+
 	private static final Set<Integer> KEEP_CLEAR_IDS = Set.of(26267, 26276, 26256, 26264, 26265, 26266);
 	/** Half a tile: boulders stop at the edge of a keep-clear object's tile, plus a small gap. */
 	private static final int CLEARANCE = 64 + 8;
@@ -237,6 +264,7 @@ public class NmzThemesPlugin extends Plugin
 	/** How far down from the cane top the flame starts, so it touches the hook. */
 	private static final int FLAME_DROP = 10;
 	private final List<RuneLiteObject> flames = new ArrayList<>();
+	private Snowfall snowfall;
 	private Model flameModel;
 
 	/**
@@ -278,6 +306,8 @@ public class NmzThemesPlugin extends Plugin
 	protected void startUp()
 	{
 		regions = parseRegions(config.regionIds());
+		snowfall = new Snowfall(client);
+		clientThread.invoke(this::restoreHdLights);
 		renderCallbackManager.register(hideTorches);
 		clientThread.invoke(this::reloadScene);
 	}
@@ -291,6 +321,8 @@ public class NmzThemesPlugin extends Plugin
 		clientThread.invoke(() ->
 		{
 			despawnCanes();
+			snowfall.stop();
+			restoreHdLights();
 			restoreModels();
 			reloadScene();
 		});
@@ -317,6 +349,18 @@ public class NmzThemesPlugin extends Plugin
 				{
 					chat("Rocks: " + rocksAtLoad + " swapped at load, " + rocksAfterLoad + " caught after load");
 				}
+			}
+			if (themeActive)
+			{
+				int flakes = snowfall.start(config.snowAmount().flakes());
+				if (developerMode)
+				{
+					chat("Snow: " + flakes + " flakes started, " + snowfall.modelInfo());
+				}
+			}
+			else
+			{
+				snowfall.stop();
 			}
 			if (developerMode && themeActive && !scanned)
 			{
@@ -403,11 +447,15 @@ public class NmzThemesPlugin extends Plugin
 			// A rock that showed up after loading: swap it right away.
 			spawnBoulder(addRock(obj));
 			rocksAfterLoad++;
+			if (config.recolorObjects())
+			{
+				themeRenderable(obj.getRenderable(), false);
+			}
 			return;
 		}
 		if (config.recolorObjects())
 		{
-			themeRenderable(obj.getRenderable(), false);
+			themeRenderable(obj.getRenderable(), false, obj.getId() == VIAL_ID ? STYLE_VIAL : STYLE_NORMAL);
 		}
 	}
 
@@ -419,6 +467,12 @@ public class NmzThemesPlugin extends Plugin
 		if (developerMode && "nmzscan".equalsIgnoreCase(cmd))
 		{
 			scanScene();
+			return;
+		}
+		if (developerMode && "nmzsnow".equalsIgnoreCase(cmd))
+		{
+			// Run twice a few seconds apart: if the heights change, the flakes are falling.
+			chat("Snow: " + snowfall.debug());
 			return;
 		}
 		if (!"nmzregion".equalsIgnoreCase(cmd) && !"nmzhere".equalsIgnoreCase(cmd))
@@ -470,8 +524,8 @@ public class NmzThemesPlugin extends Plugin
 				else if (paint.getTexture() == -1)
 				{
 					paint.setSwColor(WinterPalette.ground(paint.getSwColor()));
-				paint.setSeColor(WinterPalette.ground(paint.getSeColor()));
-				paint.setNwColor(WinterPalette.ground(paint.getNwColor()));
+					paint.setSeColor(WinterPalette.ground(paint.getSeColor()));
+					paint.setNwColor(WinterPalette.ground(paint.getNwColor()));
 					paint.setNeColor(WinterPalette.ground(paint.getNeColor()));
 				}
 			}
@@ -505,7 +559,7 @@ public class NmzThemesPlugin extends Plugin
 		{
 			if (obj != null)
 			{
-				themeRenderable(obj.getRenderable(), true);
+				themeRenderable(obj.getRenderable(), true, obj.getId() == VIAL_ID ? STYLE_VIAL : STYLE_NORMAL);
 			}
 		}
 
@@ -526,7 +580,8 @@ public class NmzThemesPlugin extends Plugin
 		GroundObject ground = tile.getGroundObject();
 		if (ground != null)
 		{
-			themeRenderable(ground.getRenderable(), true);
+			// Small rocks and bits on the floor: gray-white bumps in the snow.
+			themeRenderable(ground.getRenderable(), true, STYLE_BUMP);
 		}
 	}
 
@@ -554,6 +609,12 @@ public class NmzThemesPlugin extends Plugin
 	 */
 	private void themeRenderable(Renderable renderable, boolean mapLoading)
 	{
+		themeRenderable(renderable, mapLoading, STYLE_NORMAL);
+	}
+
+	private void themeRenderable(Renderable renderable, boolean mapLoading, int style)
+	{
+		boolean vial = style == STYLE_VIAL;
 		if (renderable == null)
 		{
 			return;
@@ -589,7 +650,8 @@ public class NmzThemesPlugin extends Plugin
 			{
 				return;
 			}
-			boolean[] snow = snowyFaces(model);
+			boolean[] snow = style == STYLE_NORMAL ? snowyFaces(model) : null;
+			int[] parts = vial ? vialParts(model) : null;
 			short[] faceTextures = model.getFaceTextures();
 			for (int[] colors : new int[][]{c1, c2, c3})
 			{
@@ -605,11 +667,76 @@ public class NmzThemesPlugin extends Plugin
 						// Textured faces hold shading, not a color; leave them alone.
 						continue;
 					}
+					if (style == STYLE_BUMP)
+					{
+						colors[i] = WinterPalette.snowBump(colors[i]);
+						continue;
+					}
+					if (parts != null)
+					{
+						int part = i < parts.length ? parts[i] : VIAL_BASE;
+						if (part == VIAL_CROWN)
+						{
+							colors[i] = WinterPalette.vialTop(colors[i]);
+						}
+						else if (part == VIAL_BODY)
+						{
+							colors[i] = WinterPalette.vialBody(colors[i]);
+						}
+						continue;
+					}
 					boolean cap = snow != null && i < snow.length && snow[i];
 					colors[i] = cap ? WinterPalette.snowCap(colors[i]) : WinterPalette.object(colors[i]);
 				}
 			}
 		}
+	}
+
+	/**
+	 * Splits the vial into crown (solid faces in the top 30%), base (bottom 21%) and body (the
+	 * glass and the inside, between them). Model Y points down, so smaller is higher.
+	 */
+	private static int[] vialParts(Model model)
+	{
+		int n = model.getVerticesCount();
+		int faces = model.getFaceCount();
+		float[] y = model.getVerticesY();
+		int[] a = model.getFaceIndices1();
+		int[] b = model.getFaceIndices2();
+		int[] c = model.getFaceIndices3();
+		if (n == 0 || y == null || a == null || b == null || c == null)
+		{
+			return new int[0];
+		}
+		float lo = Float.MAX_VALUE;
+		float hi = -Float.MAX_VALUE;
+		for (int i = 0; i < n; i++)
+		{
+			lo = Math.min(lo, y[i]);
+			hi = Math.max(hi, y[i]);
+		}
+		float crownCut = lo + (hi - lo) * VIAL_CROWN_SHARE;
+		float baseCut = hi - (hi - lo) * VIAL_BASE_SHARE;
+		byte[] alpha = model.getFaceTransparencies();
+		int[] parts = new int[faces];
+		for (int f = 0; f < faces; f++)
+		{
+			boolean solid = alpha == null || f >= alpha.length || alpha[f] == 0;
+			float mid = (y[a[f]] + y[b[f]] + y[c[f]]) / 3;
+			if (solid && mid < crownCut)
+			{
+				parts[f] = VIAL_CROWN;
+			}
+			else if (mid < baseCut)
+			{
+				parts[f] = VIAL_BODY;
+			}
+			else
+			{
+				parts[f] = VIAL_BASE;
+			}
+		}
+		return parts;
 	}
 
 	/**
@@ -687,6 +814,11 @@ public class NmzThemesPlugin extends Plugin
 			{
 				addRock((GameObject) obj);
 				rocksAtLoad++;
+				// Recolor it too: if a plinth or power-up is too close for a boulder, the rock shows again.
+				if (config.recolorObjects())
+				{
+					themeRenderable(((GameObject) obj).getRenderable(), true);
+				}
 				continue;
 			}
 			if (!TORCH_IDS.contains(id) || !config.candyCanes())
@@ -836,6 +968,10 @@ public class NmzThemesPlugin extends Plugin
 						{
 							addRock(obj);
 							caught++;
+							if (config.recolorObjects())
+							{
+								themeRenderable(obj.getRenderable(), false);
+							}
 						}
 					}
 				}
@@ -1356,6 +1492,28 @@ public class NmzThemesPlugin extends Plugin
 		{
 			chat("Scan failed: " + e.getMessage());
 		}
+	}
+
+	/**
+	 * Older test builds switched 117 HD's "Object lights" off in dreams. Put the player's own value
+	 * back if that ever happened; the plugin no longer touches 117 HD settings.
+	 */
+	private void restoreHdLights()
+	{
+		String saved = configManager.getConfiguration(STATE_GROUP, STATE_SAVED);
+		if (saved == null)
+		{
+			return;
+		}
+		if (UNSET.equals(saved))
+		{
+			configManager.unsetConfiguration(HD_GROUP, HD_OBJECT_LIGHTS);
+		}
+		else
+		{
+			configManager.setConfiguration(HD_GROUP, HD_OBJECT_LIGHTS, saved);
+		}
+		configManager.unsetConfiguration(STATE_GROUP, STATE_SAVED);
 	}
 
 	private int currentRegion()

@@ -86,7 +86,7 @@ public interface NmzThemesConfig extends Config
 	)
 	default FlameColor flameColor()
 	{
-		return FlameColor.GREEN;
+		return FlameColor.RED_AND_WHITE;
 	}
 
 	@ConfigItem(
@@ -98,6 +98,17 @@ public interface NmzThemesConfig extends Config
 	default boolean iceRocks()
 	{
 		return true;
+	}
+
+	@ConfigItem(
+		keyName = "snowAmount",
+		name = "Falling snow",
+		description = "How much snow falls in the dream",
+		position = 6
+	)
+	default SnowAmount snowAmount()
+	{
+		return SnowAmount.MEDIUM;
 	}
 
 	@ConfigItem(

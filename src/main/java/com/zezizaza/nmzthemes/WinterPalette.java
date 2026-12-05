@@ -31,6 +31,8 @@ package com.zezizaza.nmzthemes;
  */
 final class WinterPalette
 {
+	/** Green for the top of the potion vials. */
+	private static final int VIAL_GREEN_HUE = 21;
 	// Blue-ish hue on the 0-63 wheel. Tweak these to taste.
 	private static final int SNOW_HUE = 42;
 	private static final int ICE_HUE = 40;
@@ -49,6 +51,17 @@ final class WinterPalette
 		int light = hsl & 127;
 		int newLight = 90 + light * 30 / 127;
 		return pack(SNOW_HUE, 0, newLight);
+	}
+
+	/** Small floor rocks: gray-white, a bit darker than the snow floor so they read as bumps. */
+	static int snowBump(int hsl)
+	{
+		if (!isColor(hsl))
+		{
+			return hsl;
+		}
+		int light = hsl & 127;
+		return pack(SNOW_HUE, 0, 72 + light * 40 / 127);
 	}
 
 	/**
@@ -78,9 +91,6 @@ final class WinterPalette
 		return pack(SNOW_HUE, 0, 100 + light * 27 / 127);
 	}
 
-	/** Green flame hue on the 0-63 wheel. */
-	private static final int GREEN_HUE = 21;
-
 	/**
 	 * Recolors unlit flame face colors in place. Keeps each face's lightness so the flame still has
 	 * a bright core; red and white alternates faces between the two.
@@ -96,11 +106,7 @@ final class WinterPalette
 			int hsl = colors[i] & 0xFFFF;
 			int light = hsl & 127;
 			int out;
-			if (color == FlameColor.GREEN)
-			{
-				out = pack(GREEN_HUE, 6, light);
-			}
-			else if (i % 2 == 0)
+			if (i % 2 == 0)
 			{
 				out = pack(0, 7, Math.min(light, 70));
 			}
@@ -115,6 +121,33 @@ final class WinterPalette
 	private static boolean isColor(int hsl)
 	{
 		return hsl >= 0 && hsl <= 0xFFFF;
+	}
+
+	/**
+	 * Potion vial crown: same shading as the original brown and red crown, turned Christmas green.
+	 * The rest of the vial keeps its original colors.
+	 */
+	static int vialTop(int hsl)
+	{
+		int sat = (hsl >> 7) & 7;
+		int light = hsl & 127;
+		return pack(VIAL_GREEN_HUE, Math.max(sat, 5), Math.max(light, 20));
+	}
+
+	/** Potion vial glass and the potion inside: red, like the spectator potion, keeping the shading. */
+	static int vialBody(int hsl)
+	{
+		if (!isColor(hsl))
+		{
+			return hsl;
+		}
+		int light = hsl & 127;
+		return pack(0, 6, clamp(light, 25, 90));
+	}
+
+	private static int clamp(int v, int lo, int hi)
+	{
+		return Math.max(lo, Math.min(hi, v));
 	}
 
 	private static int pack(int hue, int sat, int light)

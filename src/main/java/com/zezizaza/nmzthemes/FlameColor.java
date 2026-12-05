@@ -26,7 +26,6 @@ package com.zezizaza.nmzthemes;
 
 public enum FlameColor
 {
-	GREEN("Green"),
 	RED_AND_WHITE("Red and white"),
 	CLASSIC("Classic orange");
 
