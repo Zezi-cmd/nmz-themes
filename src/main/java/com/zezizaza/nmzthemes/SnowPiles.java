@@ -56,7 +56,6 @@ final class SnowPiles
 
 	/** Round goblin village "Snow" model (object 19033), picked in game. */
 	private static final int PILE_MODEL = 20485;
-
 	/** The pile starts after this long standing still and is full size after six hours. */
 	private static final long START_MS = 30_000;
 	private static final long FULL_MS = 6 * 60 * 60_000L;

@@ -54,12 +54,17 @@ final class Snowfall
 	private static final float[] SIZES = {6f, 8f, 10f};
 	private static final int[] TRANSPARENCY = {0, 20, 40};
 	/** White: hue 0, saturation 0, lightness 120. */
-	private static final short FLAKE_COLOR = 120;
+	static final short[] SNOW_COLORS = {120};
+	/** Flower petals fall this much slower than snow, so they drift down. */
+	private static final float PETAL_SPEED = 0.6f;
 
 	private final Client client;
 	private final Random random = new Random();
 	private final List<Flake> flakes = new ArrayList<>();
-	private Model[] models;
+	private Model[] snowModels;
+	private Model[] petalModels;
+	/** Fall speed of the current weather: 1 for snow. */
+	private float speedScale = 1f;
 	/** Dev info: vertices kept for one flake and the flake model's size after building. */
 	private String modelInfo = "";
 	/** Dev info: how many times the game has moved a flake. */
@@ -73,20 +78,32 @@ final class Snowfall
 	/** Starts the snow and returns how many flakes are falling (0 if it couldn't start). */
 	int start(int count)
 	{
+		if (snowModels == null)
+		{
+			snowModels = buildModels(SNOW_COLORS);
+		}
+		return begin(count, snowModels, 1f);
+	}
+
+	/** Starts falling flower petals (real flower heads, see Petals); returns how many are falling. */
+	int startPetals(int count)
+	{
+		if (petalModels == null)
+		{
+			petalModels = Petals.falling(client);
+		}
+		return begin(count, petalModels, PETAL_SPEED);
+	}
+
+	private int begin(int count, Model[] models, float speed)
+	{
 		stop();
 		Player player = client.getLocalPlayer();
-		if (count <= 0 || player == null)
+		if (count <= 0 || player == null || models == null)
 		{
 			return 0;
 		}
-		if (models == null)
-		{
-			models = buildModels();
-			if (models == null)
-			{
-				return 0;
-			}
-		}
+		speedScale = speed;
 		WorldView world = client.getTopLevelWorldView();
 		for (int i = 0; i < count; i++)
 		{
@@ -127,19 +144,20 @@ final class Snowfall
 		return sb.toString();
 	}
 
-	/** Small white flakes in a few sizes, cut from the ice storm model. */
-	private Model[] buildModels()
+	/** Small flakes in a few sizes and the given colors, cut from the ice storm model. */
+	private Model[] buildModels(short[] colors)
 	{
 		ModelData source = client.loadModelData(SNOW_MODEL);
 		if (source == null || source.getFaceCount() == 0)
 		{
 			return null;
 		}
-		Model[] out = new Model[SIZES.length];
+		Model[] out = new Model[SIZES.length * colors.length];
 		int kept = 0;
 		int size = 0;
-		for (int v = 0; v < SIZES.length; v++)
+		for (int i = 0; i < out.length; i++)
 		{
+			int v = i % SIZES.length;
 			ModelData data = source.shallowCopy().cloneVertices().cloneColors().cloneTransparencies(true);
 			if (data.getFaceTextures() != null)
 			{
@@ -147,13 +165,13 @@ final class Snowfall
 				Arrays.fill(data.getFaceTextures(), (short) -1);
 			}
 			Arrays.fill(data.getFaceTransparencies(), (byte) TRANSPARENCY[v]);
-			Arrays.fill(data.getFaceColors(), FLAKE_COLOR);
+			Arrays.fill(data.getFaceColors(), colors[i / SIZES.length]);
 			kept = keepOnePiece(data, SIZES[v]);
 			size = Math.round(extent(data));
 			// Editing the vertex arrays directly leaves the model's cached size stale; a zero move
 			// makes the game measure it again (the SeasonalScape plugin does the same).
 			data.translate(0, 0, 0);
-			out[v] = data.light(100, ModelData.DEFAULT_CONTRAST,
+			out[i] = data.light(100, ModelData.DEFAULT_CONTRAST,
 				ModelData.DEFAULT_X, ModelData.DEFAULT_Y, ModelData.DEFAULT_Z);
 		}
 		modelInfo = source.getFaceCount() + " faces in source, " + kept + " points kept, flake size " + size;
@@ -329,7 +347,12 @@ final class Snowfall
 			int elapsed = Math.max(0, Math.min(10, ticksSinceLastFrame));
 			moves++;
 			age += elapsed;
-			altitude -= speed * elapsed;
+			altitude -= speed * speedScale * elapsed;
+			if (speedScale < 1f)
+			{
+				// Petals turn slowly as they drift down.
+				setOrientation((getOrientation() + 5 * elapsed) & 2047);
+			}
 			// Gentle side-to-side drift.
 			x += (float) Math.sin(age * 0.035f + phase) * 0.5f * elapsed;
 			y += (float) Math.cos(age * 0.024f + phase) * 0.4f * elapsed;

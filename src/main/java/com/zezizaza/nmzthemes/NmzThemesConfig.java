@@ -27,12 +27,27 @@ package com.zezizaza.nmzthemes;
 import net.runelite.client.config.Config;
 import net.runelite.client.config.ConfigGroup;
 import net.runelite.client.config.ConfigItem;
+import net.runelite.client.config.ConfigSection;
 
 @ConfigGroup(NmzThemesConfig.GROUP)
 public interface NmzThemesConfig extends Config
 {
 	String GROUP = "nmzthemes";
 	String REGION_IDS_KEY = "regionIds";
+
+	@ConfigSection(
+		name = "Winter Wonderland",
+		description = "Settings used by the Winter Wonderland theme",
+		position = 3
+	)
+	String WINTER_SECTION = "winter";
+
+	@ConfigSection(
+		name = "Magical Meadow",
+		description = "Settings used by the Magical Meadow theme",
+		position = 4
+	)
+	String MEADOW_SECTION = "meadow";
 
 	@ConfigItem(
 		keyName = "theme",
@@ -48,7 +63,7 @@ public interface NmzThemesConfig extends Config
 	@ConfigItem(
 		keyName = "recolorGround",
 		name = "Recolor ground",
-		description = "Turn the arena floor into snow",
+		description = "Turn the arena floor into snow or grass, to match the theme",
 		position = 1
 	)
 	default boolean recolorGround()
@@ -59,7 +74,7 @@ public interface NmzThemesConfig extends Config
 	@ConfigItem(
 		keyName = "recolorObjects",
 		name = "Recolor scenery",
-		description = "Turn walls, rocks and scenery icy",
+		description = "Recolor walls, rocks and scenery to match the theme",
 		position = 2
 	)
 	default boolean recolorObjects()
@@ -71,7 +86,8 @@ public interface NmzThemesConfig extends Config
 		keyName = "candyCanes",
 		name = "Candy cane torches",
 		description = "Replace the wall torches with candy canes",
-		position = 3
+		position = 3,
+		section = WINTER_SECTION
 	)
 	default boolean candyCanes()
 	{
@@ -82,7 +98,8 @@ public interface NmzThemesConfig extends Config
 		keyName = "flameColor",
 		name = "Cane flame color",
 		description = "Color of the flames on the candy canes",
-		position = 4
+		position = 4,
+		section = WINTER_SECTION
 	)
 	default FlameColor flameColor()
 	{
@@ -93,7 +110,8 @@ public interface NmzThemesConfig extends Config
 		keyName = "iceRocks",
 		name = "Wintumber tree",
 		description = "Replace the arena stalagmite with a wintumber tree",
-		position = 5
+		position = 5,
+		section = WINTER_SECTION
 	)
 	default boolean iceRocks()
 	{
@@ -104,7 +122,8 @@ public interface NmzThemesConfig extends Config
 		keyName = "snowAmount",
 		name = "Falling snow",
 		description = "How much snow falls in the dream",
-		position = 6
+		position = 6,
+		section = WINTER_SECTION
 	)
 	default SnowAmount snowAmount()
 	{
@@ -116,7 +135,8 @@ public interface NmzThemesConfig extends Config
 		name = "Snow pile",
 		description = "Snow slowly piles up on you while you stand still; after 6 hours you're buried."
 			+ " Stepping off it bursts the pile. Needs falling snow on.",
-		position = 7
+		position = 7,
+		section = WINTER_SECTION
 	)
 	default boolean snowPiles()
 	{
@@ -127,7 +147,8 @@ public interface NmzThemesConfig extends Config
 		keyName = "presents",
 		name = "Present piles",
 		description = "Turn some of the arena rocks into snowy piles of presents",
-		position = 8
+		position = 8,
+		section = WINTER_SECTION
 	)
 	default boolean presents()
 	{
@@ -138,7 +159,8 @@ public interface NmzThemesConfig extends Config
 		keyName = "garlands",
 		name = "Wall garlands",
 		description = "Hang green garlands along the arena walls",
-		position = 9
+		position = 9,
+		section = WINTER_SECTION
 	)
 	default boolean garlands()
 	{
@@ -146,11 +168,71 @@ public interface NmzThemesConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "meadowTree",
+		name = "Valley pine",
+		description = "Replace the arena stalagmite with a pine from the Enchanted Valley",
+		position = 0,
+		section = MEADOW_SECTION
+	)
+	default boolean meadowTree()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "flowers",
+		name = "Grass and flowers",
+		description = "The valley's grass, mossy clumps and little flowers on the floor",
+		position = 1,
+		section = MEADOW_SECTION
+	)
+	default boolean flowers()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "waterPlants",
+		name = "Lilies and bullrushes",
+		description = "Waterlilies and bullrushes in the water, like the valley's pond",
+		position = 2,
+		section = MEADOW_SECTION
+	)
+	default boolean waterPlants()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "forestWalls",
+		name = "Tree walls",
+		description = "Replace the cave walls with the valley's wall of trees, with treetops above",
+		position = 3,
+		section = MEADOW_SECTION
+	)
+	default boolean forestWalls()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "petalAmount",
+		name = "Falling petals",
+		description = "How many flower petals drift down in the meadow",
+		position = 4,
+		section = MEADOW_SECTION
+	)
+	default SnowAmount petalAmount()
+	{
+		return SnowAmount.MEDIUM;
+	}
+
+	@ConfigItem(
 		keyName = REGION_IDS_KEY,
 		name = "Arena region IDs",
 		description = "Comma-separated region IDs where the theme applies."
 			+ " Type ::nmzregion inside a dream to see the ID, or ::nmzhere to add it.",
-		position = 10
+		position = 20
 	)
 	default String regionIds()
 	{

@@ -215,6 +215,8 @@ public class NmzThemesPlugin extends Plugin
 	private static final int STYLE_NORMAL = 0;
 	private static final int STYLE_VIAL = 1;
 	private static final int STYLE_BUMP = 2;
+	/** Meadow cave tops: the valley's cliff top color (same model, other recolor). */
+	private static final int STYLE_CLIFF_TOP = 3;
 	/** How much of the vial's height, from the top, is the crown. */
 	private static final float VIAL_CROWN_SHARE = 0.3f;
 	/** How much of the vial's height, from the bottom, is the base (kept as is). */
@@ -300,6 +302,32 @@ public class NmzThemesPlugin extends Plugin
 	private static final short HD_SNOW_OVERLAY = 30;
 	private static final short HD_PLAIN_ID = 1;
 
+	/**
+	 * Meadow: lava becomes still water (texture 1, no scrolling) and the floor grass. In 117 HD,
+	 * overlay 29 is its grass rule and overlay 6 its water rule, both for all areas (tile_overrides.json).
+	 */
+	private static final int WATER_TEXTURE = 1;
+	private static final short HD_GRASS_OVERLAY = 29;
+	private static final short HD_WATER_OVERLAY = 6;
+
+	/**
+	 * The Enchanted Valley pine (objects 16264 and 16265, the medium and large pine): 2 models drawn
+	 * together, one recolor, ambient 25, contrast 10.
+	 */
+	private static final int[] PINE_MODELS = {16293, 16294};
+	private static final short PINE_RECOLOR_FROM = 14659;
+	private static final short PINE_RECOLOR_TO = 9444;
+
+	/** The valley pine is the large one (object 16265), drawn at 170% like the valley's. */
+	private static final int PINE_SCALE = 170;
+	private MeadowScenery meadowScenery;
+	/** Dev: cave wall faces hidden at map load, to compare with the tree wall pieces placed. */
+	private int facesHidden;
+	/** The game's mark for floor it doesn't draw. */
+	private static final int HIDDEN_FLOOR = 12345678;
+	/** Dev: floor pieces under the walls filled with grass at map load. */
+	private int floorFilled;
+
 	/** Torch spots found at map load: {localX, localY, plane, quarterTurns, wallOffsetX, wallOffsetY}. */
 	private final List<int[]> torchSpots = new ArrayList<>();
 	private final List<RuneLiteObject> canes = new ArrayList<>();
@@ -353,6 +381,8 @@ public class NmzThemesPlugin extends Plugin
 
 	private volatile Set<Integer> regions = Collections.emptySet();
 	private volatile boolean themeActive;
+	/** The theme of the loaded scene: OFF outside a themed dream. Set at map load. */
+	private volatile NmzTheme activeTheme = NmzTheme.OFF;
 
 	@Provides
 	NmzThemesConfig provideConfig(ConfigManager configManager)
@@ -367,6 +397,11 @@ public class NmzThemesPlugin extends Plugin
 		snowfall = new Snowfall(client);
 		snowPiles = new SnowPiles(client, this::roomAt, this::is117HdEnabled);
 		garlands = new Garlands(client);
+		meadowScenery = new MeadowScenery(client, hash ->
+		{
+			hiddenObjects.remove(hash);
+			sceneHidden.remove(hash);
+		});
 		pileOverlay = new SnowPileOverlay(snowPiles, modelOutlineRenderer);
 		overlayManager.add(pileOverlay);
 		clientThread.invoke(this::restoreHdLights);
@@ -417,7 +452,7 @@ public class NmzThemesPlugin extends Plugin
 			// The new scene is on screen now, so only its own torches stay hidden.
 			hiddenObjects.retainAll(sceneHidden);
 			despawnCanes();
-			if (themeActive && config.candyCanes())
+			if (themeActive && winter() && config.candyCanes())
 			{
 				spawnCanes();
 			}
@@ -426,22 +461,37 @@ public class NmzThemesPlugin extends Plugin
 				rocksAfterLoad += catchMissedRocks();
 				findKeepClear();
 				spawnIceRocks();
-				if (config.garlands())
+				if (winter() && config.garlands())
 				{
 					garlands.spawn();
+				}
+				if (meadow())
+				{
+					meadowScenery.spawn(regions, WATER_TEXTURE, config.flowers(), config.waterPlants(),
+						config.forestWalls());
 				}
 				if (developerMode)
 				{
 					chat("Rocks: " + rocksAtLoad + " swapped at load, " + rocksAfterLoad + " caught after load");
 					chat("Garlands: " + garlands.status());
+					chat("Meadow: " + meadowScenery.status() + "; cave faces hidden " + facesHidden
+						+ ", floor under walls filled " + floorFilled);
 				}
 			}
-			if (themeActive)
+			if (themeActive && winter())
 			{
 				int flakes = snowfall.start(config.snowAmount().flakes());
 				if (developerMode)
 				{
 					chat("Snow: " + flakes + " flakes started, " + snowfall.modelInfo());
+				}
+			}
+			else if (themeActive && meadow())
+			{
+				int petals = snowfall.startPetals(config.petalAmount().flakes());
+				if (developerMode)
+				{
+					chat("Petals: " + petals + " falling, " + Petals.info());
 				}
 			}
 			else
@@ -529,7 +579,17 @@ public class NmzThemesPlugin extends Plugin
 
 	private boolean pilesOn()
 	{
-		return config.snowPiles() && config.snowAmount() != SnowAmount.OFF;
+		return winter() && config.snowPiles() && config.snowAmount() != SnowAmount.OFF;
+	}
+
+	private boolean winter()
+	{
+		return activeTheme == NmzTheme.WINTER;
+	}
+
+	private boolean meadow()
+	{
+		return activeTheme == NmzTheme.MEADOW;
 	}
 
 	/** How wide a snow pile centered here may be without reaching a plinth, potion or power-up. */
@@ -579,6 +639,7 @@ public class NmzThemesPlugin extends Plugin
 	{
 		Scene scene = event.getScene();
 		themeActive = config.theme() != NmzTheme.OFF && sceneTouchesRegions(scene);
+		activeTheme = themeActive ? config.theme() : NmzTheme.OFF;
 		synchronized (torchSpots)
 		{
 			torchSpots.clear();
@@ -593,11 +654,14 @@ public class NmzThemesPlugin extends Plugin
 		}
 		rocksAtLoad = 0;
 		rocksAfterLoad = 0;
+		facesHidden = 0;
+		floorFilled = 0;
 		sceneHidden.clear();
 		if (!themeActive)
 		{
 			// Leaving the dream: put shared models back so scenery elsewhere looks normal.
 			restoreModels();
+			hiddenObjects.retainAll(sceneHidden);
 			return;
 		}
 
@@ -618,6 +682,11 @@ public class NmzThemesPlugin extends Plugin
 					}
 				}
 			}
+			if (meadow() && config.recolorGround() && config.forestWalls())
+			{
+				// After the whole floor is recolored, so the fill can copy its finished color.
+				fillUnderWalls(scene);
+			}
 		}
 		finally
 		{
@@ -625,8 +694,13 @@ public class NmzThemesPlugin extends Plugin
 		}
 		if (config.recolorGround())
 		{
-			setHdFloorIds(scene);
+			setHdFloorIds(scene, meadow());
 		}
+		// The GPU asks which objects to draw while it uploads the new scene, right after this, and
+		// keeps that answer. Hashes the new scene doesn't hide must be gone by then: an object has
+		// the same hash after a reload, so a stale one (cave walls hidden for the meadow's tree
+		// walls) would leave it out of the next scene for good.
+		hiddenObjects.retainAll(sceneHidden);
 	}
 
 	/**
@@ -635,8 +709,10 @@ public class NmzThemesPlugin extends Plugin
 	 * the ice texture; plain floor tiles get the snow ID. The normal renderers don't use these IDs
 	 * after loading, and the scene is rebuilt on every load, so nothing needs putting back.
 	 */
-	private static void setHdFloorIds(Scene scene)
+	private static void setHdFloorIds(Scene scene, boolean meadow)
 	{
+		int lavaTexture = meadow ? WATER_TEXTURE : ICE_TEXTURE;
+		short floorOverlay = meadow ? HD_GRASS_OVERLAY : HD_SNOW_OVERLAY;
 		Tile[][][] tiles = scene.getExtendedTiles();
 		short[][][] overlays = scene.getOverlayIds();
 		short[][][] underlays = scene.getUnderlayIds();
@@ -661,8 +737,14 @@ public class NmzThemesPlugin extends Plugin
 					{
 						continue;
 					}
-					if (hasIce(tile))
+					if (hasTexture(tile, lavaTexture))
 					{
+						if (meadow)
+						{
+							// Former lava: 117 HD's own water.
+							overlays[level][x][y] = HD_WATER_OVERLAY;
+							continue;
+						}
 						// Both IDs: with no overlay rule, 117 HD falls back to the underlay's rule
 						// (dirt, shown as gravel on whole tiles), which would hide the ice.
 						overlays[level][x][y] = HD_PLAIN_ID;
@@ -670,18 +752,18 @@ public class NmzThemesPlugin extends Plugin
 					}
 					else if (overlays[level][x][y] == 0 && underlays[level][x][y] != 0)
 					{
-						overlays[level][x][y] = HD_SNOW_OVERLAY;
+						overlays[level][x][y] = floorOverlay;
 					}
 				}
 			}
 		}
 	}
 
-	/** True if the tile uses the ice texture (frozen lava). */
-	private static boolean hasIce(Tile tile)
+	/** True if the tile uses this texture (the ice or water that replaced the lava). */
+	static boolean hasTexture(Tile tile, int texture)
 	{
 		SceneTilePaint paint = tile.getSceneTilePaint();
-		if (paint != null && paint.getTexture() == ICE_TEXTURE)
+		if (paint != null && paint.getTexture() == texture)
 		{
 			return true;
 		}
@@ -691,7 +773,7 @@ public class NmzThemesPlugin extends Plugin
 		{
 			for (int t : textures)
 			{
-				if (t == ICE_TEXTURE)
+				if (t == texture)
 				{
 					return true;
 				}
@@ -726,7 +808,7 @@ public class NmzThemesPlugin extends Plugin
 		}
 		if (config.recolorObjects())
 		{
-			themeRenderable(obj.getRenderable(), false, obj.getId() == VIAL_ID ? STYLE_VIAL : STYLE_NORMAL);
+			themeRenderable(obj.getRenderable(), false, styleOf(obj.getId()));
 		}
 	}
 
@@ -748,6 +830,11 @@ public class NmzThemesPlugin extends Plugin
 		if (developerMode && "nmzgarland".equalsIgnoreCase(cmd))
 		{
 			garlandCommand(event.getArguments());
+			return;
+		}
+		if (developerMode && "nmzmeadow".equalsIgnoreCase(cmd))
+		{
+			meadowCommand(event.getArguments());
 			return;
 		}
 		if (developerMode && "nmzsnow".equalsIgnoreCase(cmd))
@@ -788,6 +875,58 @@ public class NmzThemesPlugin extends Plugin
 		chat("Region " + region + " added to NMZ Themes.");
 	}
 
+	/**
+	 * Dev: ::nmzmeadow (status), ::nmzmeadow grass|earth HUE SAT LIGHT (recolors and reloads),
+	 * ::nmzmeadow top N (drops the wall treetops by N), ::nmzmeadow inset N (moves the tree walls in by N;
+	 * 128 = 1 tile).
+	 */
+	private void meadowCommand(String[] args)
+	{
+		if (args.length == 2 && ("top".equalsIgnoreCase(args[0]) || "inset".equalsIgnoreCase(args[0])))
+		{
+			boolean top = "top".equalsIgnoreCase(args[0]);
+			try
+			{
+				int n = Integer.parseInt(args[1]);
+				if (top)
+				{
+					meadowScenery.setTopDrop(n);
+				}
+				else
+				{
+					meadowScenery.setWallInset(n);
+				}
+			}
+			catch (NumberFormatException e)
+			{
+				chat("Use ::nmzmeadow top N or ::nmzmeadow inset N");
+				return;
+			}
+			reloadScene();
+			chat((top ? "Wall treetops dropped by " : "Tree walls moved in by ") + args[1]);
+			return;
+		}
+		if (args.length > 3)
+		{
+			try
+			{
+				if (!MeadowPalette.tune(args[0].toLowerCase(), Integer.parseInt(args[1]),
+					Integer.parseInt(args[2]), Integer.parseInt(args[3])))
+				{
+					throw new NumberFormatException();
+				}
+			}
+			catch (NumberFormatException e)
+			{
+				chat("Use ::nmzmeadow or ::nmzmeadow grass|earth HUE(0-63) SAT(0-7) LIGHT(0-127)");
+				return;
+			}
+			restoreModels();
+			reloadScene();
+		}
+		chat("Meadow: " + MeadowPalette.status());
+	}
+
 	/** Dev: ::nmzgarland (status), ::nmzgarland drop N or inset N (rehangs them). */
 	private void garlandCommand(String[] args)
 	{
@@ -802,7 +941,7 @@ public class NmzThemesPlugin extends Plugin
 				chat("Use ::nmzgarland, ::nmzgarland drop N or ::nmzgarland inset N");
 				return;
 			}
-			if (themeActive && config.garlands())
+			if (themeActive && winter() && config.garlands())
 			{
 				garlands.spawn();
 			}
@@ -850,22 +989,22 @@ public class NmzThemesPlugin extends Plugin
 			{
 				if (LAVA_TEXTURES.contains(paint.getTexture()))
 				{
-					if (hdLoading)
+					if (hdLoading && winter())
 					{
-						paint.setSwColor(WinterPalette.ground(paint.getSwColor()));
-						paint.setSeColor(WinterPalette.ground(paint.getSeColor()));
-						paint.setNwColor(WinterPalette.ground(paint.getNwColor()));
-						paint.setNeColor(WinterPalette.ground(paint.getNeColor()));
+						paint.setSwColor(ground(paint.getSwColor()));
+						paint.setSeColor(ground(paint.getSeColor()));
+						paint.setNwColor(ground(paint.getNwColor()));
+						paint.setNeColor(ground(paint.getNeColor()));
 					}
-					// Frozen lava: ice texture over the original shading (white colors wash it out).
-					paint.setTexture(ICE_TEXTURE);
+					// Frozen lava (ice) or water, over the original shading (bright colors wash it out).
+					paint.setTexture(lavaTexture());
 				}
 				else if (paint.getTexture() == -1)
 				{
-					paint.setSwColor(WinterPalette.ground(paint.getSwColor()));
-					paint.setSeColor(WinterPalette.ground(paint.getSeColor()));
-					paint.setNwColor(WinterPalette.ground(paint.getNwColor()));
-					paint.setNeColor(WinterPalette.ground(paint.getNeColor()));
+					paint.setSwColor(ground(paint.getSwColor()));
+					paint.setSeColor(ground(paint.getSeColor()));
+					paint.setNwColor(ground(paint.getNwColor()));
+					paint.setNeColor(ground(paint.getNeColor()));
 				}
 			}
 
@@ -873,16 +1012,17 @@ public class NmzThemesPlugin extends Plugin
 			if (tileModel != null)
 			{
 				int[] textures = tileModel.getTriangleTextureId();
-				groundColors(tileModel.getTriangleColorA(), textures, hdLoading);
-				groundColors(tileModel.getTriangleColorB(), textures, hdLoading);
-				groundColors(tileModel.getTriangleColorC(), textures, hdLoading);
+				boolean hdIce = hdLoading && winter();
+				groundColors(tileModel.getTriangleColorA(), textures, hdIce);
+				groundColors(tileModel.getTriangleColorB(), textures, hdIce);
+				groundColors(tileModel.getTriangleColorC(), textures, hdIce);
 				if (textures != null)
 				{
 					for (int i = 0; i < textures.length; i++)
 					{
 						if (LAVA_TEXTURES.contains(textures[i]))
 						{
-							textures[i] = ICE_TEXTURE;
+							textures[i] = lavaTexture();
 						}
 					}
 				}
@@ -898,7 +1038,7 @@ public class NmzThemesPlugin extends Plugin
 		{
 			if (obj != null)
 			{
-				themeRenderable(obj.getRenderable(), true, obj.getId() == VIAL_ID ? STYLE_VIAL : STYLE_NORMAL);
+				themeRenderable(obj.getRenderable(), true, styleOf(obj.getId()));
 			}
 		}
 
@@ -924,8 +1064,158 @@ public class NmzThemesPlugin extends Plugin
 		}
 	}
 
+	private int styleOf(int id)
+	{
+		if (id == VIAL_ID)
+		{
+			return STYLE_VIAL;
+		}
+		return id == MeadowScenery.CAVE_TOP && meadow() ? STYLE_CLIFF_TOP : STYLE_NORMAL;
+	}
+
+	/**
+	 * Floor under the cave walls that the game never draws (marked with the color 12345678): the cave
+	 * walls covered it, the slimmer tree walls don't, so it showed as a black strip. Meadow fills it
+	 * with the color of the floor right next to it, so it matches.
+	 */
+	private void fillUnderWalls(Scene scene)
+	{
+		for (Tile[][] plane : scene.getTiles())
+		{
+			for (Tile[] row : plane)
+			{
+				for (Tile tile : row)
+				{
+					if (tile != null && nearCaveFace(tile))
+					{
+						fillUnderWall(tile);
+					}
+				}
+			}
+		}
+	}
+
+	private void fillUnderWall(Tile tile)
+	{
+		SceneTilePaint paint = tile.getSceneTilePaint();
+		SceneTileModel tileModel = tile.getSceneTileModel();
+		boolean paintHidden = paint != null && paint.getNeColor() == HIDDEN_FLOOR;
+		int[] ca = tileModel == null ? null : tileModel.getTriangleColorA();
+		boolean modelHidden = false;
+		for (int i = 0; ca != null && i < ca.length; i++)
+		{
+			modelHidden |= ca[i] == HIDDEN_FLOOR;
+		}
+		if (!paintHidden && !modelHidden)
+		{
+			return;
+		}
+		int color = floorColorNear(tile);
+		if (paintHidden)
+		{
+			paint.setSwColor(color);
+			paint.setSeColor(color);
+			paint.setNwColor(color);
+			paint.setNeColor(color);
+			floorFilled++;
+		}
+		if (modelHidden)
+		{
+			int[] cb = tileModel.getTriangleColorB();
+			int[] cc = tileModel.getTriangleColorC();
+			for (int i = 0; i < ca.length; i++)
+			{
+				if (ca[i] == HIDDEN_FLOOR)
+				{
+					ca[i] = color;
+					cb[i] = color;
+					cc[i] = color;
+					floorFilled++;
+				}
+			}
+		}
+	}
+
+	/**
+	 * A finished floor color next to this tile: a drawn, untextured triangle on the tile itself, or
+	 * else the nearest drawn neighbor's floor. Falls back to plain meadow grass.
+	 */
+	private int floorColorNear(Tile tile)
+	{
+		int own = drawnColor(tile);
+		if (own >= 0)
+		{
+			return own;
+		}
+		Tile[][] tiles = loadingScene.getTiles()[tile.getPlane()];
+		int x = tile.getSceneLocation().getX();
+		int y = tile.getSceneLocation().getY();
+		int[][] near = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+		for (int[] d : near)
+		{
+			int nx = x + d[0];
+			int ny = y + d[1];
+			if (nx >= 0 && nx < tiles.length && ny >= 0 && ny < tiles[nx].length && tiles[nx][ny] != null)
+			{
+				int c = drawnColor(tiles[nx][ny]);
+				if (c >= 0)
+				{
+					return c;
+				}
+			}
+		}
+		return MeadowPalette.ground(64);
+	}
+
+	/** A drawn, untextured floor color on this tile, or -1. */
+	private static int drawnColor(Tile tile)
+	{
+		SceneTileModel model = tile.getSceneTileModel();
+		int[] ca = model == null ? null : model.getTriangleColorA();
+		int[] tex = model == null ? null : model.getTriangleTextureId();
+		for (int i = 0; ca != null && i < ca.length; i++)
+		{
+			if (ca[i] >= 0 && ca[i] <= 0xFFFF && (tex == null || i >= tex.length || tex[i] == -1))
+			{
+				return ca[i];
+			}
+		}
+		SceneTilePaint paint = tile.getSceneTilePaint();
+		if (paint != null && paint.getTexture() == -1 && paint.getNeColor() >= 0 && paint.getNeColor() <= 0xFFFF)
+		{
+			return paint.getNeColor();
+		}
+		return -1;
+	}
+
+	/** True if this tile or one next to it has a cave wall face. Only during map load. */
+	private boolean nearCaveFace(Tile tile)
+	{
+		if (loadingScene == null)
+		{
+			return false;
+		}
+		Tile[][] tiles = loadingScene.getTiles()[tile.getPlane()];
+		int x = tile.getSceneLocation().getX();
+		int y = tile.getSceneLocation().getY();
+		for (int dx = -1; dx <= 1; dx++)
+		{
+			for (int dy = -1; dy <= 1; dy++)
+			{
+				int nx = x + dx;
+				int ny = y + dy;
+				if (nx >= 0 && nx < tiles.length && ny >= 0 && ny < tiles[nx].length && tiles[nx][ny] != null
+					&& MeadowScenery.hasCaveFace(tiles[nx][ny]))
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	/** Snows the tile triangles, skipping lava triangles (they keep their shading under the ice texture). */
-	private static void groundColors(int[] colors, int[] textures, boolean hd)
+	private void groundColors(int[] colors, int[] textures, boolean hd)
 	{
 		if (colors == null)
 		{
@@ -940,8 +1230,19 @@ public class NmzThemesPlugin extends Plugin
 				// in 117 HD, which tints the ice with this color).
 				continue;
 			}
-			colors[i] = WinterPalette.ground(colors[i]);
+			colors[i] = ground(colors[i]);
 		}
+	}
+
+	/** The texture that replaces lava: ice in winter, water in the meadow. */
+	private int lavaTexture()
+	{
+		return meadow() ? WATER_TEXTURE : ICE_TEXTURE;
+	}
+
+	private int ground(int hsl)
+	{
+		return meadow() ? MeadowPalette.ground(hsl) : WinterPalette.ground(hsl);
 	}
 
 	/**
@@ -956,7 +1257,9 @@ public class NmzThemesPlugin extends Plugin
 	private void themeRenderable(Renderable renderable, boolean mapLoading, int style)
 	{
 		boolean vial = style == STYLE_VIAL;
-		if (renderable == null)
+		boolean meadow = meadow();
+		// The Christmas vial colors are winter only; the meadow keeps the vial as it is.
+		if (renderable == null || vial && meadow)
 		{
 			return;
 		}
@@ -1008,9 +1311,14 @@ public class NmzThemesPlugin extends Plugin
 						// Textured faces hold shading, not a color; leave them alone.
 						continue;
 					}
+					if (style == STYLE_CLIFF_TOP)
+					{
+						colors[i] = MeadowPalette.cliffTop(colors[i]);
+						continue;
+					}
 					if (style == STYLE_BUMP)
 					{
-						colors[i] = WinterPalette.snowBump(colors[i]);
+						colors[i] = meadow ? MeadowPalette.bump(colors[i]) : WinterPalette.snowBump(colors[i]);
 						continue;
 					}
 					if (parts != null)
@@ -1027,7 +1335,15 @@ public class NmzThemesPlugin extends Plugin
 						continue;
 					}
 					boolean cap = snow != null && i < snow.length && snow[i];
-					colors[i] = cap ? WinterPalette.snowCap(colors[i]) : WinterPalette.object(colors[i]);
+					if (meadow)
+					{
+						// Grass on top, tan earth below.
+						colors[i] = cap ? MeadowPalette.cap(colors[i]) : MeadowPalette.object(colors[i]);
+					}
+					else
+					{
+						colors[i] = cap ? WinterPalette.snowCap(colors[i]) : WinterPalette.object(colors[i]);
+					}
 				}
 			}
 		}
@@ -1155,6 +1471,13 @@ public class NmzThemesPlugin extends Plugin
 				}
 				continue;
 			}
+			if (MeadowScenery.isCaveFace(id) && meadow() && config.forestWalls())
+			{
+				// The valley's tree wall stands in for it once the scene has loaded.
+				hide(obj);
+				facesHidden++;
+				continue;
+			}
 			if (swaps(obj) && obj instanceof GameObject)
 			{
 				addRock((GameObject) obj);
@@ -1166,7 +1489,7 @@ public class NmzThemesPlugin extends Plugin
 				}
 				continue;
 			}
-			if (!TORCH_IDS.contains(id) || !config.candyCanes())
+			if (!TORCH_IDS.contains(id) || !winter() || !config.candyCanes())
 			{
 				continue;
 			}
@@ -1258,7 +1581,12 @@ public class NmzThemesPlugin extends Plugin
 		}
 		if (id == STALAGMITE_ID)
 		{
-			return config.iceRocks();
+			return meadow() ? config.meadowTree() : config.iceRocks();
+		}
+		if (!winter())
+		{
+			// Meadow rocks stay rocks, recolored like the valley's.
+			return false;
 		}
 		LocalPoint lp = obj.getLocalLocation();
 		int tile = (lp.getX() >> 7) * 73_856_093 ^ (lp.getY() >> 7) * 19_349_663;
@@ -1293,7 +1621,8 @@ public class NmzThemesPlugin extends Plugin
 		}
 		boolean tree = spot.model == KIND_TREE;
 		// The tree keeps its own size unless a plinth or power-up is closer than that.
-		Model model = tree ? treeModel(roomAt(spot.x, spot.y)) : presentPile((spot.x >> 7) * 31 + (spot.y >> 7), width);
+		Model model = tree ? treeModel(roomAt(spot.x, spot.y), meadow())
+			: presentPile((spot.x >> 7) * 31 + (spot.y >> 7), width);
 		if (model == null)
 		{
 			return;
@@ -1302,7 +1631,7 @@ public class NmzThemesPlugin extends Plugin
 		rock.setModel(model);
 		rock.setLocation(new LocalPoint(spot.x, spot.y, client.getTopLevelWorldView()), spot.plane);
 		rock.setOrientation(spot.orientation);
-		if (tree)
+		if (tree && winter())
 		{
 			AnimationController sparkle = new AnimationController(client, TREE_SPARKLE);
 			sparkle.setOnFinished(AnimationController::loop);
@@ -1419,13 +1748,17 @@ public class NmzThemesPlugin extends Plugin
 	}
 
 
-	/** The wintumber tree at its own size, or smaller if it must fit in maxWidth. */
-	private Model treeModel(int maxWidth)
+	/**
+	 * The theme's tree at its own size, or smaller if it must fit in maxWidth: the wintumber tree,
+	 * or the Enchanted Valley pine in the meadow.
+	 */
+	private Model treeModel(int maxWidth, boolean pine)
 	{
-		ModelData[] parts = new ModelData[TREE_MODELS.length];
+		int[] ids = pine ? PINE_MODELS : TREE_MODELS;
+		ModelData[] parts = new ModelData[ids.length];
 		for (int i = 0; i < parts.length; i++)
 		{
-			parts[i] = client.loadModelData(TREE_MODELS[i]);
+			parts[i] = client.loadModelData(ids[i]);
 			if (parts[i] == null)
 			{
 				return null;
@@ -1433,15 +1766,26 @@ public class NmzThemesPlugin extends Plugin
 		}
 		ModelData tree = client.mergeModels(parts);
 		int n = tree.getVerticesCount();
-		float width = Math.max(1f, Math.max(extent(tree.getVerticesX(), n), extent(tree.getVerticesZ(), n)));
-		int scale = width <= maxWidth ? 128 : Math.max(8, Math.round(maxWidth * 128f / width / 8) * 8);
-		long key = -1L - scale;
+		float raw = Math.max(1f, Math.max(extent(tree.getVerticesX(), n), extent(tree.getVerticesZ(), n)));
+		int natural = pine ? PINE_SCALE : 128;
+		float width = raw * natural / 128f;
+		int scale = width <= maxWidth ? natural : Math.max(8, Math.round(maxWidth * 128f / raw / 8) * 8);
+		long key = (pine ? -1000L : -1L) - scale;
 		return boulderModels.computeIfAbsent(key, k ->
 		{
 			ModelData data = tree.shallowCopy().cloneVertices();
 			if (scale != 128)
 			{
 				data.scale(scale, scale, scale);
+			}
+			if (pine)
+			{
+				// Lit and recolored like the valley pine: ambient 25, contrast 10 in the cache.
+				// The dump writes recolors as 15-bit RGB; matched to the model's game colors.
+				MeadowPalette.recolorRgb15(data.cloneColors().getFaceColors(),
+					new short[][]{{PINE_RECOLOR_FROM, PINE_RECOLOR_TO}});
+				return data.light(64 + 25, 768 + 10 * 25, ModelData.DEFAULT_X, ModelData.DEFAULT_Y,
+					ModelData.DEFAULT_Z);
 			}
 			// Lit like the tree object: ambient 30, contrast 30 in the cache.
 			return data.light(64 + 30, 768 + 30 * 25, ModelData.DEFAULT_X, ModelData.DEFAULT_Y,
@@ -1623,8 +1967,22 @@ public class NmzThemesPlugin extends Plugin
 		flames.add(flame);
 	}
 
+	/** Lava that wasn't turned to water (ground recolor off). */
+	static boolean hasLava(Tile tile)
+	{
+		for (int texture : LAVA_TEXTURES)
+		{
+			if (hasTexture(tile, texture))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private void despawnCanes()
 	{
+		meadowScenery.clear();
 		for (RuneLiteObject cane : canes)
 		{
 			cane.setActive(false);
@@ -1893,17 +2251,24 @@ public class NmzThemesPlugin extends Plugin
 	private void scanScene()
 	{
 		Map<String, Integer> counts = new TreeMap<>();
+		StringBuilder layout = new StringBuilder("id | type | x | y | plane | turns | ground height | vertices"
+			+ " | model top y | model bottom y\n");
 		Scene scene = client.getTopLevelWorldView().getScene();
-		for (Tile[][] plane : scene.getExtendedTiles())
+		Tile[][][] extended = scene.getExtendedTiles();
+		short[][][] overlays = scene.getOverlayIds();
+		short[][][] underlays = scene.getUnderlayIds();
+		for (int z = 0; z < extended.length; z++)
 		{
-			for (Tile[] row : plane)
+			for (int x = 0; x < extended[z].length; x++)
 			{
-				for (Tile tile : row)
+				for (int y = 0; y < extended[z][x].length; y++)
 				{
+					Tile tile = extended[z][x][y];
 					if (tile == null)
 					{
 						continue;
 					}
+					scanFloor(counts, tile, overlays, underlays, x, y);
 					List<TileObject> all = new ArrayList<>(Arrays.asList(
 						tile.getWallObject(), tile.getDecorativeObject(), tile.getGroundObject()));
 					Collections.addAll(all, tile.getGameObjects());
@@ -1945,6 +2310,10 @@ public class NmzThemesPlugin extends Plugin
 						String name = def == null ? "?" : def.getName();
 						String key = "object " + obj.getId() + " | " + type + " | " + name;
 						counts.merge(key, 1, Integer::sum);
+						if (LAYOUT_IDS.contains(obj.getId()))
+						{
+							layoutLine(layout, obj, type.substring(0, type.indexOf(' ')), r, turns, x, y, z);
+						}
 					}
 					SceneTilePaint paint = tile.getSceneTilePaint();
 					if (paint != null && paint.getTexture() != -1)
@@ -1967,18 +2336,98 @@ public class NmzThemesPlugin extends Plugin
 			}
 		}
 
-		StringBuilder sb = new StringBuilder("region " + currentRegion() + "\n");
+		int region = currentRegion();
+		StringBuilder sb = new StringBuilder("region " + region + "\n");
 		counts.forEach((k, v) -> sb.append(k).append(" | x").append(v).append('\n'));
-		File out = new File(RuneLite.RUNELITE_DIR, "nmz-themes-scan.txt");
+		// One file per region, so scanning another area doesn't overwrite the arena scan.
+		File out = new File(RuneLite.RUNELITE_DIR, "nmz-themes-scan-" + region + ".txt");
+		File layoutOut = new File(RuneLite.RUNELITE_DIR, "nmz-themes-layout-" + region + ".txt");
 		try
 		{
 			Files.write(out.toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
+			Files.write(layoutOut.toPath(), layout.toString().getBytes(StandardCharsets.UTF_8));
 			chat("Scan saved: " + counts.size() + " entries to " + out.getName());
 		}
 		catch (IOException e)
 		{
 			chat("Scan failed: " + e.getMessage());
 		}
+	}
+
+	/**
+	 * Dev scan: objects whose exact spots we copy between the valley and the arena. Valley tree wall,
+	 * wall treetops, plateau treetops, cliff top, waterfall and fairy ring; arena cave wall, cave top
+	 * lever wall and dream vial. One line each, so their layout can be compared offline.
+	 */
+	private static final Set<Integer> LAYOUT_IDS = Set.of(16285, 16286, 16287, 16288, 16289, 16290, 16291,
+		16292, 16295, 16296, 16297, 16298, 16299, 16300, 16301, 16302, 29495, 1459, 1460, 6628, VIAL_ID);
+
+	private void layoutLine(StringBuilder sb, TileObject obj, String type, Renderable r, int turns, int x,
+		int y, int plane)
+	{
+		int[][][] heights = client.getTopLevelWorldView().getScene().getTileHeights();
+		int h = heights != null && plane < heights.length && x < heights[plane].length
+			&& y < heights[plane][x].length ? heights[plane][x][y] : 0;
+		int verts = 0;
+		float top = 0;
+		float bottom = 0;
+		if (r instanceof Model)
+		{
+			Model m = (Model) r;
+			verts = m.getVerticesCount();
+			for (int v = 0; v < verts; v++)
+			{
+				top = Math.min(top, m.getVerticesY()[v]);
+				bottom = Math.max(bottom, m.getVerticesY()[v]);
+			}
+		}
+		sb.append(obj.getId()).append(" | ").append(type).append(" | ").append(x).append(" | ").append(y)
+			.append(" | ").append(plane).append(" | ").append(turns).append(" | ").append(h).append(" | ")
+			.append(verts).append(" | ").append(Math.round(top)).append(" | ").append(Math.round(bottom))
+			.append('\n');
+	}
+
+	/**
+	 * Dev scan of one floor tile: its overlay and underlay IDs, and its plain (untextured) colors as
+	 * hue / saturation / lightness rounded to 4, so a theme can copy an area's real floor colors.
+	 */
+	private static void scanFloor(Map<String, Integer> counts, Tile tile, short[][][] overlays,
+		short[][][] underlays, int x, int y)
+	{
+		int level = tile.getRenderLevel();
+		if (overlays != null && underlays != null && level >= 0 && level < overlays.length
+			&& x < overlays[level].length && y < overlays[level][x].length)
+		{
+			counts.merge("floor ids | overlay " + overlays[level][x][y] + " | underlay "
+				+ underlays[level][x][y], 1, Integer::sum);
+		}
+		SceneTilePaint paint = tile.getSceneTilePaint();
+		if (paint != null && paint.getTexture() == -1)
+		{
+			counts.merge("floor color | paint | " + hslKey(paint.getSwColor()), 1, Integer::sum);
+		}
+		SceneTileModel model = tile.getSceneTileModel();
+		int[] colors = model == null ? null : model.getTriangleColorA();
+		int[] textures = model == null ? null : model.getTriangleTextureId();
+		if (colors != null)
+		{
+			for (int i = 0; i < colors.length; i++)
+			{
+				if (textures == null || i >= textures.length || textures[i] == -1)
+				{
+					counts.merge("floor color | tile model | " + hslKey(colors[i]), 1, Integer::sum);
+				}
+			}
+		}
+	}
+
+	private static String hslKey(int hsl)
+	{
+		if (hsl < 0 || hsl > 0xFFFF)
+		{
+			return "special " + hsl;
+		}
+		return String.format("hue %02d sat %d light %03d", (hsl >> 10) & 63, (hsl >> 7) & 7, (hsl & 127) / 4 * 4);
 	}
 
 	/**

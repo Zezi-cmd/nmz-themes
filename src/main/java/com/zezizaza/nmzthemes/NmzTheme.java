@@ -27,7 +27,8 @@ package com.zezizaza.nmzthemes;
 public enum NmzTheme
 {
 	OFF("Off"),
-	WINTER("Winter Wonderland");
+	WINTER("Winter Wonderland"),
+	MEADOW("Magical Meadow");
 
 	private final String name;
 
