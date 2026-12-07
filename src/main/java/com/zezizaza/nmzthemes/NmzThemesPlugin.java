@@ -1168,7 +1168,7 @@ public class NmzThemesPlugin extends Plugin
 		GroundObject ground = tile.getGroundObject();
 		if (ground != null)
 		{
-			// Small rocks and bits on the floor: gray-white bumps in the snow.
+			// Small rocks and bits on the floor: gray-white bumps in the snow, hidden in the meadow.
 			themeRenderable(ground.getRenderable(), true, STYLE_BUMP);
 		}
 	}
@@ -1425,9 +1425,19 @@ public class NmzThemesPlugin extends Plugin
 						colors[i] = MeadowPalette.cliffTop(colors[i]);
 						continue;
 					}
+					if (style == STYLE_BUMP && meadow)
+					{
+						// The cave's gray floor bits (bones, splats, pebbles) aren't in the meadow: a third
+						// color of -2 tells the renderer to skip the face. Theme off restores the colors.
+						if (colors == c3)
+						{
+							colors[i] = -2;
+						}
+						continue;
+					}
 					if (style == STYLE_BUMP)
 					{
-						colors[i] = meadow ? MeadowPalette.bump(colors[i]) : WinterPalette.snowBump(colors[i]);
+						colors[i] = WinterPalette.snowBump(colors[i]);
 						continue;
 					}
 					if (parts != null)

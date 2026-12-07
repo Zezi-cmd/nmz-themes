@@ -44,6 +44,8 @@ import net.runelite.api.Perspective;
 import net.runelite.api.Renderable;
 import net.runelite.api.RuneLiteObject;
 import net.runelite.api.Scene;
+import net.runelite.api.SceneTilePaint;
+import net.runelite.api.SceneTileModel;
 import net.runelite.api.Tile;
 import net.runelite.api.WallObject;
 import net.runelite.api.WorldView;
@@ -114,9 +116,36 @@ final class MeadowScenery
 		new Part(16085, 11, 25, 0, NONE),
 		new Part(16082, 24, 25, 0, NONE),
 	};
-	/** One shore water tile in this many gets bullrushes; one open water tile in this many a lily. */
+	/**
+	 * One shore water tile in this many gets bullrushes; one open water tile in this many a lily, and
+	 * one shore tile without bullrushes in SHORE_LILY_ONE_IN.
+	 */
 	private static final int RUSH_ONE_IN = 2;
-	private static final int LILY_ONE_IN = 4;
+	private static final int LILY_ONE_IN = 2;
+	private static final int SHORE_LILY_ONE_IN = 3;
+	/**
+	 * waterfall_foam (2016-2018): model 2329, animation water_foam (522), ambient 80, contrast 80.
+	 * _big is stretched 200/128, _small 64/128.
+	 */
+	private static final int FOAM_MODEL = 2329;
+	private static final int FOAM_ANIMATION = 522;
+	private static final int FOAM_BIG = 120;
+	private static final int FOAM_SMALL = 48;
+	/** How far back from the falls' front edge the big foam sits, under the falling water (1/128 tile). */
+	private static final int FOAM_BACK = 176;
+	/**
+	 * fairytale2_rock_pool_small (16303), the small rock with ripples: model 5514 at 70/128 size,
+	 * animation rock_pool (1727), recolored (15-bit RGB).
+	 */
+	private static final int POND_ROCK_MODEL = 5514;
+	private static final int POND_ROCK_ANIMATION = 1727;
+	private static final int POND_ROCK_SIZE = 70;
+	private static final short[][] POND_ROCK = {{16846, 7296}};
+	/** How many pond rocks, and how many tiles apart they stay at least. */
+	private static final int POND_ROCKS = 3;
+	private static final int POND_ROCK_SPACING = 4;
+	/** How far (tiles) from the falls a pond rock counts as in front of them. */
+	private static final int FALLS_ROCK_REACH = 4;
 
 	/**
 	 * cavewall_face1_dark (1459): its 3 models, in the same slots as the valley's tree wall below;
@@ -152,6 +181,10 @@ final class MeadowScenery
 	 * flicker through each other; this way the cliff's own rocky lip shows on top.
 	 */
 	private static final int CAP_SINK = 8;
+	/** How far down from the cliff's top the edge recolor reaches (a little more than CAP_SINK). */
+	private static final int EDGE_BAND = 12;
+	/** Edge faces darker than this (game lightness, 0-127) are recolored tan. */
+	private static final int EDGE_DARK = 20;
 	/** One more tile of stone on the east side, where the trees stand further in. */
 	private static final int STONE_EXTRA_EAST = 1;
 	/** The valley's cliff top recolor (fairy2_cliff_wall_top, 16297), 15-bit RGB. */
@@ -232,6 +265,10 @@ final class MeadowScenery
 	private int fallWater;
 	private int stoneCount;
 	private int cliffHeight;
+	private int foamCount;
+	private int rockCount;
+	/** Cliff edge faces recolored tan (counted once per cached model). */
+	private int edgeFaces;
 	/** Local x range of the stone cliff's front row, to center the waterfall on it. */
 	private int stoneMinX = Integer.MAX_VALUE;
 	private int stoneMaxX = Integer.MIN_VALUE;
@@ -333,7 +370,7 @@ final class MeadowScenery
 				{
 					if (water)
 					{
-						waterPlant(lp, plane, random, isShore(wet, x, y));
+						waterPlant(tile, waterTexture, lp, plane, random, isShore(wet, x, y));
 					}
 					continue;
 				}
@@ -356,6 +393,10 @@ final class MeadowScenery
 		if (waterfall)
 		{
 			waterfall(tiles, plane);
+		}
+		if (water)
+		{
+			pondRocks(tiles, wet, plane, regions);
 		}
 	}
 
@@ -546,11 +587,26 @@ final class MeadowScenery
 		obj.setLocation(lp.plus(bestStepX * shift, bestStepY * shift), plane);
 		obj.setActive(true);
 		objects.add(obj);
+		// Foam where the falls hit the pond: a big patch at the foot, two small ones drifting off it.
+		float front = 0;
+		for (int i = 0; i < d.getVerticesCount(); i++)
+		{
+			front = Math.max(front, xs[i] * bestStepX + zs[i] * bestStepY);
+		}
+		LocalPoint foot = lp.plus(bestStepX * (shift + Math.round(front) - FOAM_BACK),
+			bestStepY * (shift + Math.round(front) - FOAM_BACK));
+		int foam = 0;
+		foam += animated(FOAM_MODEL, FOAM_BIG, NONE, 80, 80, FOAM_ANIMATION, foot, plane, 0) ? 1 : 0;
+		foam += animated(FOAM_MODEL, FOAM_SMALL, NONE, 80, 80, FOAM_ANIMATION,
+			foot.plus(-128 * bestStepY + 64 * bestStepX, 128 * bestStepX + 64 * bestStepY), plane, 512) ? 1 : 0;
+		foam += animated(FOAM_MODEL, FOAM_SMALL, NONE, 80, 80, FOAM_ANIMATION,
+			foot.plus(144 * bestStepY + 80 * bestStepX, -144 * bestStepX + 80 * bestStepY), plane, 1536) ? 1 : 0;
+		foamCount = foam;
 		waterfallInfo = "at wall tile " + bestX + "," + bestY + ", " + fallWater
 			+ " tiles from water, pond tiles " + fallLo + ".." + fallHi + ", stone walls " + stoneCount
 			+ " (front x " + stoneMinX / 128 + ".." + stoneMaxX / 128 + ", "
 			+ cliffHeight + " tall), slid " + along + ", turns " + turns + ", back " + shift + ", stretch "
-			+ stretch + ", cliff top " + cliffTop;
+			+ stretch + ", cliff top " + cliffTop + ", foam " + foamCount;
 	}
 
 	/** Whether there is water in this column of the 3 tiles south of the north wall's row y. */
@@ -688,6 +744,8 @@ final class MeadowScenery
 		canopyTiles = 0;
 		ringCount = 0;
 		stoneCount = 0;
+		foamCount = 0;
+		rockCount = 0;
 		stoneMinX = Integer.MAX_VALUE;
 		stoneMaxX = Integer.MIN_VALUE;
 		canopyBlocks = 0;
@@ -700,23 +758,172 @@ final class MeadowScenery
 			+ " no size match, " + wallTooFar + " too far"
 			+ (wallTooFar > 0 ? String.format(" (best %.1f)", bestMiss) : "") + ", canopy " + canopyTiles
 			+ " tiles in " + canopyBlocks + " blocks (rows " + canopyRows + ", rise " + canopyRise + ", floor "
-			+ floorRows + "), fairy rings " + ringCount + ", waterfall " + waterfallInfo;
+			+ floorRows + "), fairy rings " + ringCount + ", pond rocks " + rockCount + ", cliff edge faces "
+			+ edgeFaces + ", waterfall " + waterfallInfo;
 	}
 
-	private void waterPlant(LocalPoint lp, int plane, Random random, boolean shore)
+	private void waterPlant(Tile tile, int waterTexture, LocalPoint lp, int plane, Random random, boolean shore)
 	{
+		// A point on the water part of the tile: shore tiles are only partly water.
+		int[] at = waterPoint(tile, waterTexture, random);
+		if (at == null)
+		{
+			return;
+		}
 		if (shore && random.nextInt(RUSH_ONE_IN) == 0)
 		{
-			place(pick(RUSHES, random), 0, lp, plane, random.nextInt(4) * 512, 0, 0);
+			place(pick(RUSHES, random), 0, lp, plane, random.nextInt(4) * 512, at[0], at[1]);
 			waterCount++;
 		}
-		else if (!shore && random.nextInt(LILY_ONE_IN) == 0)
+		else if (random.nextInt(shore ? SHORE_LILY_ONE_IN : LILY_ONE_IN) == 0)
 		{
-			// Lilies float anywhere on the tile, at any angle.
-			place(pick(LILIES, random), 0, lp, plane, random.nextInt(2048),
-				random.nextInt(65) - 32, random.nextInt(65) - 32);
+			place(pick(LILIES, random), 0, lp, plane, random.nextInt(2048), at[0], at[1]);
 			waterCount++;
 		}
+	}
+
+	/**
+	 * A random point on the tile's water, as an offset from the tile's middle, or null if the tile
+	 * has no water. A fully painted water tile can take any point near its middle; a shore tile's
+	 * point is inside one of its water triangles, so plants stay off the floor beside the water.
+	 */
+	private int[] waterPoint(Tile tile, int waterTexture, Random random)
+	{
+		SceneTilePaint paint = tile.getSceneTilePaint();
+		if (paint != null && paint.getTexture() == waterTexture)
+		{
+			return new int[]{random.nextInt(65) - 32, random.nextInt(65) - 32};
+		}
+		SceneTileModel model = tile.getSceneTileModel();
+		int[] textures = model == null ? null : model.getTriangleTextureId();
+		if (textures == null)
+		{
+			return null;
+		}
+		List<Integer> water = new ArrayList<>();
+		for (int i = 0; i < textures.length; i++)
+		{
+			if (textures[i] == waterTexture)
+			{
+				water.add(i);
+			}
+		}
+		if (water.isEmpty())
+		{
+			return null;
+		}
+		int t = water.get(random.nextInt(water.size()));
+		int[] vx = model.getVertexX();
+		int[] vz = model.getVertexZ();
+		int a = model.getFaceX()[t];
+		int b = model.getFaceY()[t];
+		int c = model.getFaceZ()[t];
+		// A point well inside the triangle, not on its edge.
+		float u = 0.2f + random.nextFloat() * 0.6f;
+		float w = 0.2f + random.nextFloat() * (0.8f - u);
+		float x = vx[a] + u * (vx[b] - vx[a]) + w * (vx[c] - vx[a]);
+		float z = vz[a] + u * (vz[b] - vz[a]) + w * (vz[c] - vz[a]);
+		LocalPoint lp = tile.getLocalLocation();
+		// The vertices are scene coordinates; if they look tile-relative, measure from the tile's corner.
+		boolean relative = vx[a] < 256 && vz[a] < 256 && lp.getX() > 256;
+		int middleX = relative ? 64 : lp.getX();
+		int middleZ = relative ? 64 : lp.getY();
+		return new int[]{Math.round(x) - middleX, Math.round(z) - middleZ};
+	}
+
+	/**
+	 * A few of the valley's small rocks with ripples, on open water away from the shore and from each
+	 * other. The spots are fixed per arena (seeded by the tiles), so they don't move between dreams.
+	 */
+	private void pondRocks(Tile[][] tiles, boolean[][] wet, int plane, Set<Integer> regions)
+	{
+		List<int[]> open = new ArrayList<>();
+		for (int x = 0; x < tiles.length; x++)
+		{
+			for (int y = 0; y < tiles[x].length; y++)
+			{
+				if (wet[x][y] && tiles[x][y] != null && !isShore(wet, x, y) && !nearWaterfall(x, y + 1)
+					&& regions.contains(WorldPoint.fromLocalInstance(client, tiles[x][y].getLocalLocation(), plane)
+						.getRegionID()))
+				{
+					open.add(new int[]{x, y});
+				}
+			}
+		}
+		Random random = new Random(open.size() * 7_919L);
+		List<int[]> chosen = new ArrayList<>();
+		for (int tries = 0; tries < 200 && chosen.size() < POND_ROCKS && !open.isEmpty(); tries++)
+		{
+			int[] spot = open.get(random.nextInt(open.size()));
+			boolean clear = true;
+			for (int[] c : chosen)
+			{
+				clear &= Math.max(Math.abs(c[0] - spot[0]), Math.abs(c[1] - spot[1])) >= POND_ROCK_SPACING;
+			}
+			if (!clear)
+			{
+				continue;
+			}
+			// The turn is drawn right after the spot, as before, so the same rocks are picked.
+			chosen.add(new int[]{spot[0], spot[1], random.nextInt(4) * 512});
+		}
+		// The west one of the rocks in front of the falls is left out; it crowds the falls.
+		int[] westFalls = null;
+		for (int[] c : chosen)
+		{
+			if (inFrontOfFalls(c[0], c[1]) && (westFalls == null || c[0] < westFalls[0]))
+			{
+				westFalls = c;
+			}
+		}
+		for (int[] c : chosen)
+		{
+			if (c == westFalls)
+			{
+				continue;
+			}
+			if (animated(POND_ROCK_MODEL, POND_ROCK_SIZE, POND_ROCK, 0, 0, POND_ROCK_ANIMATION,
+				tiles[c[0]][c[1]].getLocalLocation(), plane, c[2]))
+			{
+				rockCount++;
+			}
+		}
+	}
+
+	/** A pond tile in front of the waterfall, within a few tiles of it. */
+	private boolean inFrontOfFalls(int x, int y)
+	{
+		int mid = (fallLo + fallHi) / 2;
+		return fallX >= 0 && Math.abs(x - mid) <= FALLS_ROCK_REACH && y < fallY && y >= fallY - FALLS_ROCK_REACH - 1;
+	}
+
+	/** Places a model at a size (128 = its own), recolored and lit, playing an animation on a loop. */
+	private boolean animated(int modelId, int size, short[][] recolors, int ambient, int contrast, int animation,
+		LocalPoint lp, int plane, int orientation)
+	{
+		ModelData src = client.loadModelData(modelId);
+		if (src == null)
+		{
+			return false;
+		}
+		ModelData d = src.shallowCopy().cloneVertices().cloneColors();
+		if (size != 128)
+		{
+			d.scale(size, size, size);
+		}
+		MeadowPalette.recolorRgb15(d.getFaceColors(), recolors);
+		Model model = d.light(64 + ambient, 768 + contrast * 25, ModelData.DEFAULT_X, ModelData.DEFAULT_Y,
+			ModelData.DEFAULT_Z);
+		RuneLiteObject obj = client.createRuneLiteObject();
+		obj.setModel(model);
+		AnimationController anim = new AnimationController(client, animation);
+		anim.setOnFinished(AnimationController::loop);
+		obj.setAnimationController(anim);
+		obj.setLocation(lp, plane);
+		obj.setOrientation(orientation);
+		obj.setActive(true);
+		objects.add(obj);
+		return true;
 	}
 
 	/** True if a water tile touches a tile that isn't water. */
@@ -830,14 +1037,16 @@ final class MeadowScenery
 			// The top piece overlaps the one below, so the cliff ends exactly at cliffTop.
 			for (int up = 0; ; up += height)
 			{
-				RuneLiteObject piece = place(cliff, bestTurns, lp, plane, 0, 0, 0);
+				boolean last = up + height >= cliffTop;
+				RuneLiteObject piece = last ? placeModel(cliffTopPiece(cliff, bestTurns), lp, plane)
+					: place(cliff, bestTurns, lp, plane, 0, 0, 0);
 				if (piece == null)
 				{
 					wallNoSize++;
 					return false;
 				}
 				piece.setZ(piece.getZ() - Math.max(0, Math.min(up, cliffTop - height)));
-				if (up + height >= cliffTop)
+				if (last)
 				{
 					break;
 				}
@@ -1417,6 +1626,113 @@ final class MeadowScenery
 		obj.setActive(true);
 		objects.add(obj);
 		return obj;
+	}
+
+	/** Places a ready model, or returns null if there is none. */
+	private RuneLiteObject placeModel(Model model, LocalPoint lp, int plane)
+	{
+		if (model == null)
+		{
+			return null;
+		}
+		RuneLiteObject obj = client.createRuneLiteObject();
+		obj.setModel(model);
+		obj.setLocation(lp, plane);
+		obj.setActive(true);
+		objects.add(obj);
+		return obj;
+	}
+
+	/**
+	 * The top piece of the stone cliff, with its top edge in the cliff top's tan. The flat cliff top
+	 * sits CAP_SINK below the edge, so the edge shows; its flat faces and its back (black from behind)
+	 * would stand out, so they become tan. The rocky faces of the edge keep their colors.
+	 */
+	private Model cliffTopPiece(Part part, int turns)
+	{
+		long key = 1L << 40 | (long) part.model << 2 | turns;
+		Model cached = models.get(key);
+		if (cached != null)
+		{
+			return cached;
+		}
+		ModelData src = client.loadModelData(part.model);
+		if (src == null)
+		{
+			return null;
+		}
+		ModelData data = turned(src, turns).cloneColors();
+		// cloneTextures throws on a model with no textures (the cliff has none).
+		if (data.getFaceTextures() != null)
+		{
+			data = data.cloneTextures();
+		}
+		short[] colors = data.getFaceColors();
+		short[] before = colors == null ? null : colors.clone();
+		MeadowPalette.recolorRgb15(colors, part.recolors);
+		short[] textures = data.getFaceTextures();
+		float[] vx = data.getVerticesX();
+		float[] vy = data.getVerticesY();
+		float[] vz = data.getVerticesZ();
+		float top = 0;
+		for (int v = 0; v < data.getVerticesCount(); v++)
+		{
+			top = Math.min(top, vy[v]);
+		}
+		int[] fa = data.getFaceIndices1();
+		int[] fb = data.getFaceIndices2();
+		int[] fc = data.getFaceIndices3();
+		short tan = (short) MeadowPalette.fromRgb15(VALLEY_TOP_RGB15);
+		for (int i = 0; colors != null && i < data.getFaceCount(); i++)
+		{
+			int a = fa[i];
+			int b = fb[i];
+			int c = fc[i];
+			boolean textured = textures != null && i < textures.length && textures[i] != -1;
+			boolean dark = (colors[i] & 127) < EDGE_DARK;
+			// The cliff's back is one tall face that pokes up past the flat cliff top and shows black from
+			// behind. Any face reaching the top edge that is dark, textured or not part of the cliff's
+			// recolor (so not its rocky front) becomes plain tan. The rest of it is hidden under the top.
+			boolean reachesTop = Math.min(vy[a], Math.min(vy[b], vy[c])) < top + EDGE_BAND;
+			if (dark || reachesTop && (textured || colors[i] == before[i]))
+			{
+				tanFace(colors, textures, i, tan);
+				continue;
+			}
+			if (Math.max(vy[a], Math.max(vy[b], vy[c])) > top + EDGE_BAND)
+			{
+				continue;
+			}
+			// The face's normal: mostly up or down means a flat face.
+			float ux = vx[b] - vx[a];
+			float uy = vy[b] - vy[a];
+			float uz = vz[b] - vz[a];
+			float wx = vx[c] - vx[a];
+			float wy = vy[c] - vy[a];
+			float wz = vz[c] - vz[a];
+			float nx = uy * wz - uz * wy;
+			float ny = uz * wx - ux * wz;
+			float nz = ux * wy - uy * wx;
+			if (ny * ny > 2 * (nx * nx + nz * nz))
+			{
+				tanFace(colors, textures, i, tan);
+			}
+		}
+		Model model = data.light(64 + part.ambient, 768 + part.contrast * 25, ModelData.DEFAULT_X,
+			ModelData.DEFAULT_Y, ModelData.DEFAULT_Z);
+		models.put(key, model);
+		return model;
+	}
+
+	/** Makes one face plain tan, with no texture, and counts it for ::nmzmeadow status. */
+	private void tanFace(short[] colors, short[] textures, int i, short tan)
+	{
+		colors[i] = tan;
+		if (textures != null && i < textures.length)
+		{
+			textures[i] = -1;
+		}
+		edgeFaces++;
 	}
 
 	/** The part's model with its recolors and light, turned by quarter turns; cached. */

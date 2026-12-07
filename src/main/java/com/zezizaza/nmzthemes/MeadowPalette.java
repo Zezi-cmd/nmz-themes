@@ -81,17 +81,6 @@ final class MeadowPalette
 		return pack(grassHue, grassSat, grassLight - 6 + light * 24 / 127);
 	}
 
-	/** Small floor bits: mossy gray-green stones. */
-	static int bump(int hsl)
-	{
-		if (!isColor(hsl))
-		{
-			return hsl;
-		}
-		int light = hsl & 127;
-		return pack(grassHue - 3, 1, 30 + light * 40 / 127);
-	}
-
 	/** The cave top's recolor and the valley cliff top's, as 15-bit RGB from the cache dump. */
 	private static final int CAVE_TOP_RGB = 7329;
 	private static final int VALLEY_TOP_RGB = 19909;
