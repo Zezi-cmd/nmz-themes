@@ -228,6 +228,31 @@ public interface NmzThemesConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "fairyRings",
+		name = "Fairy rings",
+		description = "A fairy ring in front of each dream vial, as if you leave the meadow through it."
+			+ " Decoration only: the vial still works as before.",
+		position = 5,
+		section = MEADOW_SECTION
+	)
+	default boolean fairyRings()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "waterfall",
+		name = "Waterfall",
+		description = "The Enchanted Valley's waterfall against the wall closest to the water.",
+		position = 6,
+		section = MEADOW_SECTION
+	)
+	default boolean waterfall()
+	{
+		return true;
+	}
+
+	@ConfigItem(
 		keyName = REGION_IDS_KEY,
 		name = "Arena region IDs",
 		description = "Comma-separated region IDs where the theme applies."

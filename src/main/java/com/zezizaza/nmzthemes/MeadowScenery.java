@@ -26,12 +26,14 @@ package com.zezizaza.nmzthemes;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.function.LongConsumer;
+import net.runelite.api.AnimationController;
 import net.runelite.api.Client;
 import net.runelite.api.CollisionData;
 import net.runelite.api.CollisionDataFlag;
@@ -132,20 +134,66 @@ final class MeadowScenery
 	 */
 	private static final int[] FOREST_TOP_MODELS = {16154, 16155, 16156, 16154};
 	private static final int FOREST_AMBIENT = 30;
+	/**
+	 * fairy2_cliffwall (object 16292): the valley's stone cliff wall, in the same 3 slots as the tree
+	 * wall, ambient 30, with these recolors (15-bit RGB). The valley has it where its waterfall falls.
+	 */
+	private static final int[] CLIFF_MODELS = {15954, 15955, 15956, 15954};
+	private static final short[][] CLIFF = {{6374, 17796}, {7431, 19909}, {8488, 21989}, {9545, 21990},
+		{10602, 25126}};
+	/** How many rows behind the north wall's front row the stone cliff (and no canopy) runs. */
+	private static final int STONE_DEPTH = 4;
+	/** Tiles of stone cliff each side of the pond's middle (the waterfall is 3 tiles wide). */
+	private static final int STONE_HALF_WIDTH = 2;
+	/** Half the waterfall's width (it is 3 tiles wide), 1/128 tile. */
+	private static final int FALLS_HALF_WIDTH = 192;
+	/**
+	 * How far the flat cliff top sits below the cliff wall's top edge. At the same height the two
+	 * flicker through each other; this way the cliff's own rocky lip shows on top.
+	 */
+	private static final int CAP_SINK = 8;
+	/** One more tile of stone on the east side, where the trees stand further in. */
+	private static final int STONE_EXTRA_EAST = 1;
+	/** The valley's cliff top recolor (fairy2_cliff_wall_top, 16297), 15-bit RGB. */
+	private static final int VALLEY_TOP_RGB15 = 19909;
 	/** cavewall_top_dark: the cave top, the same model as the valley's cliff top. */
 	static final int CAVE_TOP = 1460;
 	/**
-	 * The valley's forest canopy, as its layout scan shows it: two levels (2 x 240) above the tree
-	 * wall's ground, over flat floor. The tile or two right behind the wall get canopy chunks (the
-	 * centerpiece models of fairy2_forest_top, _top2 and _top3: 16141, 16150, 16152, used about
-	 * 217:78:57); every tile past that gets a small cone (fairy2_forest_top_simple, 16159).
+	 * The valley's canopy chunks, as its layout scan shows them: the centerpiece models of
+	 * fairy2_forest_top, _top2 and _top3 (16141, 16150, 16152, used about 217:78:57), in the tiles
+	 * right behind the tree wall, two levels (2 x 240) above the wall's ground. Only one row is used
+	 * here, so the cave tops past it stay as they are.
 	 */
-	private static final int CANOPY_CONE = 16159;
 	private static final int[] CANOPY_CHUNKS = {16141, 16150, 16152};
+	/** The dream vial (the potion you drink to leave), and the fairy ring placed in front of it. */
+	private static final int DREAM_VIAL = 26276;
+	/** fairyring_minorhub (object 29495): model 47197, animation light_beam_butterfly (9845), ambient 60. */
+	private static final int FAIRY_RING_MODEL = 47197;
+	private static final int FAIRY_RING_ANIMATION = 9845;
+	private static final int FAIRY_RING_AMBIENT = 60;
+	/**
+	 * The mushroom circle around a fairy ring: 10_fairy_mushroom_ring_edge (14074, model 11942) on the
+	 * 4 side tiles and _corner (14075, model 11941) on the 4 corner tiles, ambient 20, with these
+	 * recolors (15-bit RGB). The fairy ring object itself is only the butterflies in the middle.
+	 */
+	private static final short[][] MUSHROOMS = {{8140, 14755}, {6026, 12641}, {1595, 17704}, {1464, 14599}};
+	private static final Part MUSHROOM_EDGE = new Part(11942, 1, 20, 0, MUSHROOMS);
+	private static final Part MUSHROOM_CORNER = new Part(11941, 1, 20, 0, MUSHROOMS);
+	/** The bigger mushrooms in the ring's middle: 10_fairy_mushroom_ring (14073), model 11940. */
+	private static final Part MUSHROOM_MIDDLE = new Part(11940, 1, 20, 0, MUSHROOMS);
+	/**
+	 * fairy2_waterfall_bottom (object 16302): 3 x 4 tiles, models 16078-16080 drawn together, stretched
+	 * to 205/128 tall, ambient 45. About 1056 tall in the valley, which towers over the shorter NMZ
+	 * walls, so it is stretched less here (dev: ::nmzmeadow fall N).
+	 */
+	private static final int[] WATERFALL_MODELS = {16078, 16079, 16080};
+	private static final int WATERFALL_AMBIENT = 45;
+	/** How many tiles in front of the vial the ring's middle sits, toward the arena's middle. */
+	private static final int FAIRY_RING_TILES = 1;
 	private static final int[] CANOPY_CHUNK_WEIGHTS = {217, 78, 57};
 	/** One level of the valley's forest, measured: wall treetops one level up, canopy two. */
 	private static final int LEVEL = 240;
-	/** The flat canopy floor: the cave top's own quad (834), raised a level and colored like the cones. */
+	/** The cave top's own flat quad (834), reused as a raised forest floor behind the canopy. */
 	private static final int CANOPY_FLOOR = 834;
 	/** Canopy is merged into blocks this many tiles wide, so it's a few dozen objects, not thousands. */
 	private static final int CANOPY_BLOCK = 8;
@@ -166,8 +214,33 @@ final class MeadowScenery
 	private float worstMatch;
 	private float bestMiss = Float.MAX_VALUE;
 	private int canopyTiles;
+	private int ringCount;
+	/** Dev: animate the fairy rings (off until we know the animation fits the model). */
+	private boolean ringAnimated = true;
+	private String waterfallInfo = "off";
+	/** The waterfall's height stretch (128 = the model's own height; the valley uses 205). */
+	private int waterfallResizeY;
+	/** How tall the stone cliff and the waterfall stand above the arena floor. Dev: ::nmzmeadow cliff N. */
+	private int cliffTop = 360;
+	/** Dev nudge east along the wall after centering on the pond (128 = 1 tile). */
+	private int waterfallShift;
+	/** The waterfall's wall tile (scene x, y; fallX -1 = none), the pond's x range, and its distance. */
+	private int fallX = -1;
+	private int fallY;
+	private int fallLo;
+	private int fallHi;
+	private int fallWater;
+	private int stoneCount;
+	private int cliffHeight;
+	/** Local x range of the stone cliff's front row, to center the waterfall on it. */
+	private int stoneMinX = Integer.MAX_VALUE;
+	private int stoneMaxX = Integer.MIN_VALUE;
 	private int canopyBlocks;
-	private int canopyColor = -1;
+	/** Dev: rows of canopy behind the wall, and its height (1/128 tile). ::nmzmeadow canopy ROWS RISE. */
+	private int canopyRows = 2;
+	/** Dev: rows of raised forest floor past the canopy; the last row slopes down to the cave top. */
+	private int floorRows = 3;
+	private int canopyRise = 2 * LEVEL;
 	/** Dev: extra drop of the wall treetops, in 1/128 tile. */
 	private int topDrop;
 	/** Middle of the arena in local units, or -1 when unknown. */
@@ -186,7 +259,8 @@ final class MeadowScenery
 	}
 
 	/** Places everything for the loaded dream. Call on the client thread once the scene is loaded. */
-	void spawn(Set<Integer> regions, int waterTexture, boolean floor, boolean water, boolean walls)
+	void spawn(Set<Integer> regions, int waterTexture, boolean floor, boolean water, boolean walls,
+		boolean rings, boolean waterfall)
 	{
 		clear();
 		WorldView view = client.getTopLevelWorldView();
@@ -209,8 +283,22 @@ final class MeadowScenery
 			}
 		}
 		findCenter(tiles, flags, plane, regions);
+		fallX = -1;
+		if (waterfall)
+		{
+			findWaterfall(tiles, wall, wet, plane, regions);
+		}
 		int[][] wallDist = walls ? wallDistance(wall) : null;
 		List<int[]> canopy = new ArrayList<>();
+		boolean[][] caveTop = new boolean[tiles.length][];
+		for (int x = 0; x < tiles.length; x++)
+		{
+			caveTop[x] = new boolean[tiles[x].length];
+			for (int y = 0; y < tiles[x].length; y++)
+			{
+				caveTop[x][y] = tiles[x][y] != null && hasCaveTop(tiles[x][y]);
+			}
+		}
 
 		for (int x = 0; x < tiles.length; x++)
 		{
@@ -228,10 +316,15 @@ final class MeadowScenery
 					continue;
 				}
 				Random random = new Random(wp.getX() * 73_856_093L ^ wp.getY() * 19_349_663L);
+				if (rings)
+				{
+					fairyRings(tile, plane);
+				}
 				if (walls)
 				{
-					swapWalls(tile, plane);
-					if (hasCaveTop(tile) && wallDist[x][y] > 0)
+					swapWalls(tile, plane, nearWaterfall(x, y));
+					if (capTile(x, y)
+						|| caveTop[x][y] && wallDist[x][y] > 0 && wallDist[x][y] <= canopyRows + floorRows)
 					{
 						canopy.add(new int[]{x, y});
 					}
@@ -257,8 +350,274 @@ final class MeadowScenery
 		}
 		if (walls)
 		{
-			buildCanopy(view, tiles, plane, wallDist, canopy);
+			buildCanopy(view, plane, canopy, wallDist, caveTop);
 		}
+		waterfallInfo = "off";
+		if (waterfall)
+		{
+			waterfall(tiles, plane);
+		}
+	}
+
+	/**
+	 * The valley's waterfall against the north wall, at the straight stretch closest to the pond there
+	 * (with the most water in front of it), its top toward the wall and its foot toward the arena.
+	 */
+	private void findWaterfall(Tile[][] tiles, boolean[][] wall, boolean[][] wet, int plane, Set<Integer> regions)
+	{
+		fallX = -1;
+		if (centerX < 0)
+		{
+			return;
+		}
+		int[][] toWater = wallDistance(wet);
+		int bestX = -1;
+		int bestY = -1;
+		int bestStepX = 0;
+		int bestStepY = 0;
+		int best = Integer.MAX_VALUE;
+		for (int x = 1; x < tiles.length - 1; x++)
+		{
+			for (int y = 1; y < tiles[x].length - 1; y++)
+			{
+				Tile tile = tiles[x][y];
+				if (!wall[x][y] || tile == null || hasLever(tile))
+				{
+					continue;
+				}
+				LocalPoint lp = tile.getLocalLocation();
+				if (!regions.contains(WorldPoint.fromLocalInstance(client, lp, plane).getRegionID()))
+				{
+					continue;
+				}
+				int dx = centerX - lp.getX();
+				int dy = centerY - lp.getY();
+				int stepX = Math.abs(dx) > Math.abs(dy) ? Integer.signum(dx) : 0;
+				int stepY = stepX == 0 ? Integer.signum(dy) : 0;
+				// North wall only: the arena's middle is south of it.
+				if (stepY != -1)
+				{
+					continue;
+				}
+				// A straight wall: wall on both sides along it, open in front.
+				if (!wall[x - stepY][y - stepX] || !wall[x + stepY][y + stepX] || wall[x + stepX][y + stepY])
+				{
+					continue;
+				}
+				// Closest to the water first, then the most water in the 5 x 3 tiles in front.
+				int score = toWater[x][y] * 100 - wetInFront(wet, x, y, stepX, stepY);
+				if (score >= best)
+				{
+					continue;
+				}
+				best = score;
+				bestX = x;
+				bestY = y;
+				bestStepX = stepX;
+				bestStepY = stepY;
+			}
+		}
+		if (bestX < 0)
+		{
+			return;
+		}
+		// The pond's stretch along the wall, to center the waterfall on it.
+		int lo = bestX;
+		int hi = bestX;
+		while (lo > 0 && pondColumn(wet, lo - 1, bestY))
+		{
+			lo--;
+		}
+		while (hi < tiles.length - 1 && pondColumn(wet, hi + 1, bestY))
+		{
+			hi++;
+		}
+		fallX = bestX;
+		fallY = bestY;
+		fallLo = lo;
+		fallHi = hi;
+		fallWater = toWater[bestX][bestY];
+	}
+
+	/**
+	 * Whether a tile is part of the stone cliff around the waterfall: 5 tiles of the north wall at the
+	 * pond's middle, as the valley has stone cliff (not trees) where its waterfall falls. The tree line
+	 * runs right up to it on both sides.
+	 */
+	private boolean nearWaterfall(int x, int y)
+	{
+		int mid = (fallLo + fallHi) / 2;
+		return fallX >= 0 && x >= mid - STONE_HALF_WIDTH && x <= mid + STONE_HALF_WIDTH + STONE_EXTRA_EAST
+			&& y >= fallY - 1 && y <= fallY + STONE_DEPTH;
+	}
+
+	/** The waterfall at the spot findWaterfall picked, its top toward the wall. */
+	private void waterfall(Tile[][] tiles, int plane)
+	{
+		waterfallInfo = "no spot";
+		if (fallX < 0)
+		{
+			return;
+		}
+		int bestX = fallX;
+		int bestY = fallY;
+		int bestStepX = 0;
+		int bestStepY = -1;
+		ModelData[] parts = new ModelData[WATERFALL_MODELS.length];
+		for (int i = 0; i < parts.length; i++)
+		{
+			parts[i] = client.loadModelData(WATERFALL_MODELS[i]);
+			if (parts[i] == null)
+			{
+				waterfallInfo = "model " + WATERFALL_MODELS[i] + " didn't load";
+				return;
+			}
+		}
+		ModelData src = client.mergeModels(parts);
+		// Turn it so its top (the highest part) is toward the wall.
+		int turns = 0;
+		double bestBack = Double.MAX_VALUE;
+		for (int t = 0; t < 4; t++)
+		{
+			ModelData d = turned(src, t);
+			float[] xs = d.getVerticesX();
+			float[] ys = d.getVerticesY();
+			float[] zs = d.getVerticesZ();
+			float top = 0;
+			for (int i = 0; i < d.getVerticesCount(); i++)
+			{
+				top = Math.min(top, ys[i]);
+			}
+			double sum = 0;
+			int n = 0;
+			for (int i = 0; i < d.getVerticesCount(); i++)
+			{
+				if (ys[i] < top * 0.6f)
+				{
+					sum += xs[i] * bestStepX + zs[i] * bestStepY;
+					n++;
+				}
+			}
+			double back = n == 0 ? 0 : sum / n;
+			if (back < bestBack)
+			{
+				bestBack = back;
+				turns = t;
+			}
+		}
+		ModelData d = turned(src, turns).cloneColors();
+		// Stretched so its top meets the cliff top, unless set by hand.
+		int stretch = waterfallResizeY;
+		if (stretch <= 0)
+		{
+			float top = 0;
+			float[] ys = d.getVerticesY();
+			for (int i = 0; i < d.getVerticesCount(); i++)
+			{
+				top = Math.min(top, ys[i]);
+			}
+			stretch = top < 0 ? Math.round(128f * cliffTop / -top) : 128;
+		}
+		d.scale(128, stretch, 128);
+		// Its back edge sits at the middle of the wall tile, so the top tucks into the tree wall.
+		float back = 0;
+		float minX = Float.MAX_VALUE;
+		float maxX = -Float.MAX_VALUE;
+		float[] xs = d.getVerticesX();
+		float[] zs = d.getVerticesZ();
+		for (int i = 0; i < d.getVerticesCount(); i++)
+		{
+			back = Math.max(back, -(xs[i] * bestStepX + zs[i] * bestStepY));
+			minX = Math.min(minX, xs[i]);
+			maxX = Math.max(maxX, xs[i]);
+		}
+		Model model = d.light(64 + WATERFALL_AMBIENT, 768, ModelData.DEFAULT_X, ModelData.DEFAULT_Y,
+			ModelData.DEFAULT_Z);
+		// Slide it along the wall to the middle of the stone cliff's front faces (not counting the extra
+		// column on the right), with the model's own middle there: it isn't drawn centered on its origin.
+		LocalPoint wallTile = tiles[bestX][bestY].getLocalLocation();
+		int middle = stoneMinX <= stoneMaxX ? (stoneMinX + stoneMaxX) / 2
+			: wallTile.getX() + (fallLo + fallHi - 2 * bestX) * 64;
+		int along = middle - wallTile.getX() - Math.round((minX + maxX) / 2) + waterfallShift;
+		LocalPoint lp = wallTile.plus(along, 0);
+		int shift = Math.round(back);
+		RuneLiteObject obj = client.createRuneLiteObject();
+		obj.setModel(model);
+		obj.setLocation(lp.plus(bestStepX * shift, bestStepY * shift), plane);
+		obj.setActive(true);
+		objects.add(obj);
+		waterfallInfo = "at wall tile " + bestX + "," + bestY + ", " + fallWater
+			+ " tiles from water, pond tiles " + fallLo + ".." + fallHi + ", stone walls " + stoneCount
+			+ " (front x " + stoneMinX / 128 + ".." + stoneMaxX / 128 + ", "
+			+ cliffHeight + " tall), slid " + along + ", turns " + turns + ", back " + shift + ", stretch "
+			+ stretch + ", cliff top " + cliffTop;
+	}
+
+	/** Whether there is water in this column of the 3 tiles south of the north wall's row y. */
+	private static boolean pondColumn(boolean[][] wet, int x, int y)
+	{
+		for (int out = 1; out <= 3; out++)
+		{
+			if (y - out >= 0 && y - out < wet[x].length && wet[x][y - out])
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Dev: slides the waterfall east (or west, if negative) along the wall (128 = 1 tile). */
+	void setWaterfallShift(int shift)
+	{
+		waterfallShift = shift;
+	}
+
+	/** Water tiles in the 5 x 3 tiles in front of a wall tile. */
+	private static int wetInFront(boolean[][] wet, int x, int y, int stepX, int stepY)
+	{
+		int count = 0;
+		for (int along = -2; along <= 2; along++)
+		{
+			for (int out = 1; out <= 3; out++)
+			{
+				int tx = x + stepX * out + stepY * along;
+				int ty = y + stepY * out + stepX * along;
+				if (tx >= 0 && tx < wet.length && ty >= 0 && ty < wet[tx].length && wet[tx][ty])
+				{
+					count++;
+				}
+			}
+		}
+		return count;
+	}
+
+	/** Dev: the waterfall's height stretch (128 = the model's own height, 0 = meet the cliff top). */
+	void setWaterfallResize(int resizeY)
+	{
+		waterfallResizeY = Math.max(0, resizeY);
+	}
+
+	/** Dev: how tall the stone cliff and the waterfall stand. */
+	void setCliffTop(int top)
+	{
+		cliffTop = Math.max(32, top);
+	}
+
+	private static boolean hasLever(Tile tile)
+	{
+		WallObject w = tile.getWallObject();
+		if (w != null && w.getId() == LEVER_FACE)
+		{
+			return true;
+		}
+		for (GameObject g : tile.getGameObjects())
+		{
+			if (g != null && g.getId() == LEVER_FACE)
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -327,6 +686,10 @@ final class MeadowScenery
 		worstMatch = 0;
 		bestMiss = Float.MAX_VALUE;
 		canopyTiles = 0;
+		ringCount = 0;
+		stoneCount = 0;
+		stoneMinX = Integer.MAX_VALUE;
+		stoneMaxX = Integer.MIN_VALUE;
 		canopyBlocks = 0;
 	}
 
@@ -336,7 +699,8 @@ final class MeadowScenery
 			+ " (worst " + String.format("%.1f", worstMatch) + " per vertex), unmatched: " + wallNoSize
 			+ " no size match, " + wallTooFar + " too far"
 			+ (wallTooFar > 0 ? String.format(" (best %.1f)", bestMiss) : "") + ", canopy " + canopyTiles
-			+ " tiles in " + canopyBlocks + " blocks, color " + canopyColor + ", model vertices " + vertexCounts();
+			+ " tiles in " + canopyBlocks + " blocks (rows " + canopyRows + ", rise " + canopyRise + ", floor "
+			+ floorRows + "), fairy rings " + ringCount + ", waterfall " + waterfallInfo;
 	}
 
 	private void waterPlant(LocalPoint lp, int plane, Random random, boolean shore)
@@ -377,13 +741,13 @@ final class MeadowScenery
 	 * each cave model at each quarter turn, and the tree wall model from the same slot, turned the same
 	 * way, goes in its place.
 	 */
-	private void swapWalls(Tile tile, int plane)
+	private void swapWalls(Tile tile, int plane, boolean stone)
 	{
 		WallObject w = tile.getWallObject();
 		if (w != null && isCaveFace(w.getId()))
 		{
-			boolean ok = swapWall(w.getRenderable1(), w.getLocalLocation(), plane);
-			ok &= swapWall(w.getRenderable2(), w.getLocalLocation(), plane);
+			boolean ok = swapWall(w.getRenderable1(), w.getLocalLocation(), plane, stone);
+			ok &= swapWall(w.getRenderable2(), w.getLocalLocation(), plane, stone);
 			if (!ok)
 			{
 				unhide.accept(w.getHash());
@@ -391,15 +755,18 @@ final class MeadowScenery
 		}
 		for (GameObject g : tile.getGameObjects())
 		{
-			if (g != null && isCaveFace(g.getId()) && !swapWall(g.getRenderable(), g.getLocalLocation(), plane))
+			if (g != null && isCaveFace(g.getId()) && !swapWall(g.getRenderable(), g.getLocalLocation(), plane, stone))
 			{
 				unhide.accept(g.getHash());
 			}
 		}
 	}
 
-	/** Returns false if the face couldn't be matched (it stays a cave wall then). */
-	private boolean swapWall(Renderable r, LocalPoint lp, int plane)
+	/**
+	 * Returns false if the face couldn't be matched (it stays a cave wall then). A stone face becomes
+	 * the valley's stone cliff wall where the cave wall stood, with no treetops.
+	 */
+	private boolean swapWall(Renderable r, LocalPoint lp, int plane, boolean stone)
 	{
 		if (r == null)
 		{
@@ -454,6 +821,37 @@ final class MeadowScenery
 			wallTooFar++;
 			bestMiss = Math.min(bestMiss, perVertex);
 			return false;
+		}
+		if (stone)
+		{
+			// Stacked up to the raised floor behind it, like the valley's cliff, which stands two levels tall.
+			Part cliff = new Part(CLIFF_MODELS[bestSlot], 1, FOREST_AMBIENT, 0, CLIFF);
+			int height = Math.max(32, modelHeight(CLIFF_MODELS[bestSlot]));
+			// The top piece overlaps the one below, so the cliff ends exactly at cliffTop.
+			for (int up = 0; ; up += height)
+			{
+				RuneLiteObject piece = place(cliff, bestTurns, lp, plane, 0, 0, 0);
+				if (piece == null)
+				{
+					wallNoSize++;
+					return false;
+				}
+				piece.setZ(piece.getZ() - Math.max(0, Math.min(up, cliffTop - height)));
+				if (up + height >= cliffTop)
+				{
+					break;
+				}
+			}
+			cliffHeight = height;
+			if (lp.getSceneY() == fallY && lp.getSceneX() - (fallLo + fallHi) / 2 <= STONE_HALF_WIDTH)
+			{
+				stoneMinX = Math.min(stoneMinX, lp.getX());
+				stoneMaxX = Math.max(stoneMaxX, lp.getX());
+			}
+			worstMatch = Math.max(worstMatch, perVertex);
+			wallCount++;
+			stoneCount++;
+			return true;
 		}
 		int[] in = inward(lp);
 		if (place(new Part(FOREST_MODELS[bestSlot], 1, FOREST_AMBIENT, 0, NONE), bestTurns, lp, plane, 0, in[0],
@@ -527,6 +925,189 @@ final class MeadowScenery
 		return parts[parts.length - 1];
 	}
 
+	/** A fairy ring in front of each dream vial on this tile. */
+	private void fairyRings(Tile tile, int plane)
+	{
+		for (GameObject g : tile.getGameObjects())
+		{
+			fairyRing(g, plane);
+		}
+	}
+
+	/**
+	 * A fairy ring in front of a dream vial: the mushroom circle on the 3x3 tiles around a middle tile
+	 * a little toward the arena's middle, and the butterflies on the middle tile. The vials can show up
+	 * after the scene has loaded, so the plugin also calls this when one spawns.
+	 */
+	String fairyRing(GameObject g, int plane)
+	{
+		if (g == null || g.getId() != DREAM_VIAL)
+		{
+			return null;
+		}
+		LocalPoint vial = g.getLocalLocation();
+		// Step straight along whichever axis points most toward the arena's middle, so the ring
+		// lines up with the tiles.
+		int stepX = 0;
+		int stepY = 0;
+		if (centerX >= 0)
+		{
+			int dx = centerX - vial.getX();
+			int dy = centerY - vial.getY();
+			if (Math.abs(dx) > Math.abs(dy))
+			{
+				stepX = Integer.signum(dx);
+			}
+			else
+			{
+				stepY = Integer.signum(dy);
+			}
+		}
+		LocalPoint middle = vial.plus(stepX * FAIRY_RING_TILES * 128, stepY * FAIRY_RING_TILES * 128);
+		int pieces = 0;
+		float[] radii = ringRadii();
+		if (place(MUSHROOM_MIDDLE, 0, middle, plane, 0, 0, 0) != null)
+		{
+			pieces++;
+		}
+		for (int tx = -1; tx <= 1; tx++)
+		{
+			for (int ty = -1; ty <= 1; ty++)
+			{
+				if (tx == 0 && ty == 0)
+				{
+					continue;
+				}
+				boolean corner = tx != 0 && ty != 0;
+				Part part = corner ? MUSHROOM_CORNER : MUSHROOM_EDGE;
+				int turns = corner && radii != null ? cornerTurns(tx, ty, radii) : ringTurns(part, tx, ty);
+				if (place(part, turns, middle.plus(tx * 128, ty * 128), plane, 0, 0, 0) != null)
+				{
+					pieces++;
+				}
+			}
+		}
+		RuneLiteObject ring = place(new Part(FAIRY_RING_MODEL, 1, FAIRY_RING_AMBIENT, 0, NONE), 0, middle, plane,
+			0, 0, 0);
+		if (ring != null && ringAnimated)
+		{
+			AnimationController anim = new AnimationController(client, FAIRY_RING_ANIMATION);
+			anim.setOnFinished(AnimationController::loop);
+			ring.setAnimationController(anim);
+		}
+		ringCount++;
+		return "placed (" + ringCount + " total), middle " + middle.getX() + "," + middle.getY() + ", vial at "
+			+ vial.getX() + "," + vial.getY() + (centerX < 0 ? ", no arena middle" : "") + ", mushroom pieces "
+			+ pieces + " of 9, butterflies " + (ring != null) + ", animated " + ringAnimated;
+	}
+
+	/**
+	 * The quarter turn that fits a mushroom piece to its tile (tx, ty from the ring's middle): the one
+	 * that keeps its mushrooms closest to one even distance from the middle, the way a circle does.
+	 */
+	/**
+	 * The two ring sizes (inner and outer circle, distance from the middle), read from an edge piece
+	 * that ringTurns already fits right: its mushrooms split into two groups by distance. Null if the
+	 * model didn't load.
+	 */
+	private float[] ringRadii()
+	{
+		ModelData src = client.loadModelData(MUSHROOM_EDGE.model);
+		if (src == null || src.getVerticesCount() < 2)
+		{
+			return null;
+		}
+		ModelData d = turned(src, ringTurns(MUSHROOM_EDGE, 1, 0));
+		int n = d.getVerticesCount();
+		float[] r = new float[n];
+		for (int i = 0; i < n; i++)
+		{
+			r[i] = (float) Math.hypot(128 + d.getVerticesX()[i], d.getVerticesZ()[i]);
+		}
+		Arrays.sort(r);
+		int split = 1;
+		for (int i = 1; i < n; i++)
+		{
+			if (r[i] - r[i - 1] > r[split] - r[split - 1])
+			{
+				split = i;
+			}
+		}
+		return new float[]{mean(r, 0, split), mean(r, split, n)};
+	}
+
+	private static float mean(float[] v, int from, int to)
+	{
+		float sum = 0;
+		for (int i = from; i < to; i++)
+		{
+			sum += v[i];
+		}
+		return sum / Math.max(1, to - from);
+	}
+
+	/** The quarter turn that puts a corner piece's mushrooms on the two circles the edges draw. */
+	private int cornerTurns(int tx, int ty, float[] radii)
+	{
+		ModelData src = client.loadModelData(MUSHROOM_CORNER.model);
+		if (src == null)
+		{
+			return 0;
+		}
+		int best = 0;
+		double bestErr = Double.MAX_VALUE;
+		for (int turns = 0; turns < 4; turns++)
+		{
+			ModelData d = turned(src, turns);
+			double err = 0;
+			for (int i = 0; i < d.getVerticesCount(); i++)
+			{
+				double r = Math.hypot(tx * 128 + d.getVerticesX()[i], ty * 128 + d.getVerticesZ()[i]);
+				err += Math.min(Math.abs(r - radii[0]), Math.abs(r - radii[1]));
+			}
+			if (err < bestErr)
+			{
+				bestErr = err;
+				best = turns;
+			}
+		}
+		return best;
+	}
+
+	private int ringTurns(Part part, int tx, int ty)
+	{
+		ModelData src = client.loadModelData(part.model);
+		if (src == null)
+		{
+			return 0;
+		}
+		int best = 0;
+		double bestSpread = Double.MAX_VALUE;
+		for (int turns = 0; turns < 4; turns++)
+		{
+			ModelData d = turned(src, turns);
+			float[] xs = d.getVerticesX();
+			float[] zs = d.getVerticesZ();
+			int n = d.getVerticesCount();
+			double sum = 0;
+			double sumSq = 0;
+			for (int i = 0; i < n; i++)
+			{
+				double r = Math.hypot(tx * 128 + xs[i], ty * 128 + zs[i]);
+				sum += r;
+				sumSq += r * r;
+			}
+			double mean = sum / Math.max(1, n);
+			double spread = sumSq / Math.max(1, n) - mean * mean;
+			if (spread < bestSpread)
+			{
+				bestSpread = spread;
+				best = turns;
+			}
+		}
+		return best;
+	}
+
 	private static boolean hasCaveTop(Tile tile)
 	{
 		for (GameObject g : tile.getGameObjects())
@@ -578,25 +1159,18 @@ final class MeadowScenery
 	}
 
 	/**
-	 * The forest canopy over the cave tops, laid out like the valley's: chunks one or two tiles behind
-	 * the wall, cones past that, on a flat floor in the cones' color, all two levels up. Merged into
-	 * blocks of tiles; each block is one object.
+	 * A row of canopy chunks along the back of the tree wall, two levels up like the valley's, on a
+	 * raised forest floor in the chunks' own color that runs a few rows past them and slopes back down
+	 * to the cave top. The floor's corners are shared between tiles, so it has no steps or seams.
+	 * Merged into blocks of tiles; each block is one object.
 	 */
-	private void buildCanopy(WorldView view, Tile[][] tiles, int plane, int[][] wallDist, List<int[]> spots)
+	private void buildCanopy(WorldView view, int plane, List<int[]> spots, int[][] wallDist, boolean[][] caveTop)
 	{
-		ModelData cone = client.loadModelData(CANOPY_CONE);
 		ModelData floorSrc = client.loadModelData(CANOPY_FLOOR);
-		if (cone == null || floorSrc == null)
-		{
-			return;
-		}
-		canopyColor = mostCommonColor(cone);
-		ModelData floor = floorSrc.shallowCopy().cloneVertices().cloneColors();
-		short[] colors = floor.getFaceColors();
-		for (int i = 0; colors != null && i < colors.length; i++)
-		{
-			colors[i] = (short) canopyColor;
-		}
+		ModelData chunkSrc = client.loadModelData(CANOPY_CHUNKS[0]);
+		short floorColor = (short) (chunkSrc == null ? 0 : mostCommonColor(chunkSrc));
+		// Above the stone cliff the raised floor is the valley's tan cliff top instead of forest.
+		short stoneTop = (short) MeadowPalette.fromRgb15(VALLEY_TOP_RGB15);
 		Map<Long, List<ModelData>> blocks = new HashMap<>();
 		for (int[] spot : spots)
 		{
@@ -608,19 +1182,23 @@ final class MeadowScenery
 			LocalPoint here = new LocalPoint(x * 128 + 64, y * 128 + 64, view);
 			int rise = Perspective.getTileHeight(client, here, plane) - Perspective.getTileHeight(client, anchor,
 				plane);
-			int dx = (x - ax) * 128;
-			int dz = (y - ay) * 128;
-			Random random = new Random(x * 73_856_093L ^ y * 19_349_663L);
-			int d = wallDist[x][y];
-			boolean chunk = d == 1 || d == 2 && random.nextInt(3) != 0;
-			ModelData src = chunk ? client.loadModelData(pickChunk(random)) : cone;
-			if (src == null)
-			{
-				continue;
-			}
 			List<ModelData> parts = blocks.computeIfAbsent((long) ax << 32 | ay, k -> new ArrayList<>());
-			parts.add(floor.shallowCopy().cloneVertices().translate(dx, rise - LEVEL, dz));
-			parts.add(turned(src, random.nextInt(4)).translate(dx, rise - 2 * LEVEL, dz));
+			boolean stone = capTile(x, y);
+			if (floorSrc != null)
+			{
+				parts.add(floorTile(floorSrc, stone ? stoneTop : floorColor, x, y, wallDist, caveTop)
+					.translate((x - ax) * 128, rise, (y - ay) * 128));
+			}
+			if (!stone && wallDist[x][y] <= canopyRows)
+			{
+				Random random = new Random(x * 73_856_093L ^ y * 19_349_663L);
+				ModelData src = client.loadModelData(pickChunk(random));
+				if (src != null)
+				{
+					parts.add(turned(src, random.nextInt(4)).translate((x - ax) * 128, rise - canopyRise,
+						(y - ay) * 128));
+				}
+			}
 			canopyTiles++;
 		}
 		for (Map.Entry<Long, List<ModelData>> e : blocks.entrySet())
@@ -643,23 +1221,85 @@ final class MeadowScenery
 		}
 	}
 
-	private static int pickChunk(Random random)
+	/**
+	 * One tile of raised forest floor. Each corner is up at the canopy's height unless a tile past the
+	 * floor's last row touches it; then it's down at the cave top, so the outer row slopes.
+	 */
+	private ModelData floorTile(ModelData src, short color, int x, int y, int[][] wallDist, boolean[][] caveTop)
 	{
-		int total = 0;
-		for (int w : CANOPY_CHUNK_WEIGHTS)
+		ModelData tile = src.shallowCopy().cloneVertices().cloneColors();
+		short[] colors = tile.getFaceColors();
+		for (int i = 0; colors != null && i < colors.length; i++)
 		{
-			total += w;
+			colors[i] = color;
 		}
-		int r = random.nextInt(total);
-		for (int i = 0; i < CANOPY_CHUNKS.length; i++)
+		float[] vx = tile.getVerticesX();
+		float[] vy = tile.getVerticesY();
+		float[] vz = tile.getVerticesZ();
+		for (int v = 0; v < tile.getVerticesCount(); v++)
 		{
-			r -= CANOPY_CHUNK_WEIGHTS[i];
-			if (r < 0)
+			int cx = x + (vx[v] > 0 ? 1 : 0);
+			int cy = y + (vz[v] > 0 ? 1 : 0);
+			// A little over the cave top where it slopes down, so the two don't flicker through each other.
+			if (capTile(x, y))
 			{
-				return CANOPY_CHUNKS[i];
+				vy[v] = -(cliffTop - CAP_SINK);
+				continue;
+			}
+			vy[v] = !cornerUp(cx, cy, wallDist, caveTop) ? -LEVEL - 2
+				: stoneCorner(cx, cy) ? -(cliffTop - CAP_SINK) : -canopyRise;
+		}
+		return tile;
+	}
+
+	/**
+	 * True if any tile at this corner is flat cliff top: the forest floor next to it comes down to the
+	 * cliff's height there, so the two meet in a slope, not a gap.
+	 */
+	private boolean stoneCorner(int cx, int cy)
+	{
+		return capTile(cx - 1, cy - 1) || capTile(cx, cy - 1) || capTile(cx - 1, cy) || capTile(cx, cy);
+	}
+
+	/**
+	 * A tile of the flat cliff top: the stone cliff's tiles from its front row (the wall itself) back,
+	 * so the top starts right at the cliff face, with no gap in front.
+	 */
+	private boolean capTile(int x, int y)
+	{
+		return nearWaterfall(x, y) && y >= fallY && !overFalls(x, y);
+	}
+
+	/**
+	 * The cliff's front row where the waterfall pours: the cliff top there would stick out in front of
+	 * the cliff face as a strip over the falls, so it's left out.
+	 */
+	private boolean overFalls(int x, int y)
+	{
+		if (y != fallY || stoneMinX > stoneMaxX)
+		{
+			return false;
+		}
+		int middle = (stoneMinX + stoneMaxX) / 2 + waterfallShift;
+		return Math.abs(x * 128 + 64 - middle) < FALLS_HALF_WIDTH;
+	}
+
+	/** True if no cave top past the floor's last row touches this tile corner (corner x, y is a tile's SW). */
+	private boolean cornerUp(int cx, int cy, int[][] wallDist, boolean[][] caveTop)
+	{
+		int last = canopyRows + floorRows;
+		for (int tx = cx - 1; tx <= cx; tx++)
+		{
+			for (int ty = cy - 1; ty <= cy; ty++)
+			{
+				if (tx >= 0 && tx < caveTop.length && ty >= 0 && ty < caveTop[tx].length && caveTop[tx][ty]
+					&& wallDist[tx][ty] > last)
+				{
+					return false;
+				}
 			}
 		}
-		return CANOPY_CHUNKS[0];
+		return true;
 	}
 
 	private static int mostCommonColor(ModelData data)
@@ -681,16 +1321,37 @@ final class MeadowScenery
 		return best;
 	}
 
-	/** Dev: vertex counts of the canopy models, to check them against the valley scan (37 and 9). */
-	private String vertexCounts()
+	/** Dev: turns the fairy ring animation on or off; takes effect at the next load. */
+	void setRingAnimated(boolean animated)
 	{
-		StringBuilder sb = new StringBuilder();
-		for (int id : new int[]{CANOPY_CHUNKS[0], CANOPY_CHUNKS[1], CANOPY_CHUNKS[2], CANOPY_CONE})
+		ringAnimated = animated;
+	}
+
+	/** Dev: rows of canopy, its height and rows of floor past it; takes effect at the next load. */
+	void setCanopy(int rows, int rise, int floor)
+	{
+		canopyRows = Math.max(0, rows);
+		canopyRise = rise;
+		floorRows = Math.max(0, floor);
+	}
+
+	private static int pickChunk(Random random)
+	{
+		int total = 0;
+		for (int w : CANOPY_CHUNK_WEIGHTS)
 		{
-			ModelData d = client.loadModelData(id);
-			sb.append(id).append('=').append(d == null ? "?" : d.getVerticesCount()).append(' ');
+			total += w;
 		}
-		return sb.toString().trim();
+		int r = random.nextInt(total);
+		for (int i = 0; i < CANOPY_CHUNKS.length; i++)
+		{
+			r -= CANOPY_CHUNK_WEIGHTS[i];
+			if (r < 0)
+			{
+				return CANOPY_CHUNKS[i];
+			}
+		}
+		return CANOPY_CHUNKS[0];
 	}
 
 	/** Returns false if the model didn't load. */
@@ -703,6 +1364,23 @@ final class MeadowScenery
 		{
 			top.setZ(top.getZ() - caveHeight(slot) + topDrop);
 		}
+	}
+
+	/** Height of a model (its top is the most negative Y), or 0 if it didn't load. */
+	private int modelHeight(int id)
+	{
+		ModelData d = client.loadModelData(id);
+		if (d == null)
+		{
+			return 0;
+		}
+		float top = 0;
+		float[] ys = d.getVerticesY();
+		for (int i = 0; i < d.getVerticesCount(); i++)
+		{
+			top = Math.min(top, ys[i]);
+		}
+		return Math.round(-top);
 	}
 
 	/** Height of a cave wall model (its top is the most negative Y). */

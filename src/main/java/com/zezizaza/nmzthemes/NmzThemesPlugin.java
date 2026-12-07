@@ -67,12 +67,15 @@ import net.runelite.api.TileObject;
 import net.runelite.api.WallObject;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.coords.WorldPoint;
+import net.runelite.api.NPC;
+import net.runelite.api.NPCComposition;
 import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.MenuEntryAdded;
 import net.runelite.api.events.PostMenuSort;
 import net.runelite.api.events.MenuOptionClicked;
 import net.runelite.api.events.CommandExecuted;
 import net.runelite.api.events.GameObjectSpawned;
+import net.runelite.api.events.NpcSpawned;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.PreMapLoad;
@@ -468,7 +471,7 @@ public class NmzThemesPlugin extends Plugin
 				if (meadow())
 				{
 					meadowScenery.spawn(regions, WATER_TEXTURE, config.flowers(), config.waterPlants(),
-						config.forestWalls());
+						config.forestWalls(), config.fairyRings(), config.waterfall());
 				}
 				if (developerMode)
 				{
@@ -790,6 +793,15 @@ public class NmzThemesPlugin extends Plugin
 			return;
 		}
 		GameObject obj = event.getGameObject();
+		if (meadow() && config.fairyRings() && client.getGameState() == GameState.LOGGED_IN)
+		{
+			// The dream vials can appear after the meadow scenery was placed.
+			String ring = meadowScenery.fairyRing(obj, obj.getPlane());
+			if (ring != null && developerMode)
+			{
+				chat("Fairy ring: " + ring);
+			}
+		}
 		if (KEEP_CLEAR_IDS.contains(obj.getId()))
 		{
 			keepClear(obj);
@@ -813,10 +825,41 @@ public class NmzThemesPlugin extends Plugin
 	}
 
 
+	/**
+	 * Dev: logs each NPC that spawns in a themed dream, with the models its definition lists and the
+	 * size of the model the game actually draws, to track down a boss drawn as the wrong model (a cow).
+	 */
+	@Subscribe
+	public void onNpcSpawned(NpcSpawned event)
+	{
+		if (developerMode && themeActive)
+		{
+			NPC npc = event.getNpc();
+			clientThread.invokeLater(() -> chat("NPC spawned: " + describeNpc(npc)));
+		}
+	}
+
+	private String describeNpc(NPC npc)
+	{
+		NPCComposition def = npc.getTransformedComposition();
+		Model model = npc.getModel();
+		return npc.getId() + " " + npc.getName() + ", definition models "
+			+ (def == null ? "?" : Arrays.toString(def.getModels())) + ", drawn model "
+			+ (model == null ? "none" : model.getVerticesCount() + " vertices, " + model.getFaceCount() + " faces");
+	}
+
 	@Subscribe
 	public void onCommandExecuted(CommandExecuted event)
 	{
 		String cmd = event.getCommand();
+		if (developerMode && "nmznpcs".equalsIgnoreCase(cmd))
+		{
+			for (NPC npc : client.getTopLevelWorldView().npcs())
+			{
+				chat("NPC now: " + describeNpc(npc));
+			}
+			return;
+		}
 		if (developerMode && "nmzscan".equalsIgnoreCase(cmd))
 		{
 			scanScene();
@@ -878,10 +921,76 @@ public class NmzThemesPlugin extends Plugin
 	/**
 	 * Dev: ::nmzmeadow (status), ::nmzmeadow grass|earth HUE SAT LIGHT (recolors and reloads),
 	 * ::nmzmeadow top N (drops the wall treetops by N), ::nmzmeadow inset N (moves the tree walls in by N;
-	 * 128 = 1 tile).
+	 * 128 = 1 tile), ::nmzmeadow canopy ROWS RISE FLOOR (rows of canopy behind the wall, its height,
+	 * rows of raised floor past it), ::nmzmeadow ringanim on|off (fairy ring animation),
+	 * ::nmzmeadow fall N (waterfall height stretch), ::nmzmeadow fallshift N (slide it east),
+	 * ::nmzmeadow cliff N (stone cliff and waterfall height).
 	 */
 	private void meadowCommand(String[] args)
 	{
+		if (args.length == 2 && "cliff".equalsIgnoreCase(args[0]))
+		{
+			try
+			{
+				meadowScenery.setCliffTop(Integer.parseInt(args[1]));
+			}
+			catch (NumberFormatException e)
+			{
+				chat("Usage: ::nmzmeadow cliff N (stone cliff and waterfall height, 240 = one wall)");
+				return;
+			}
+			reloadScene();
+			return;
+		}
+		if (args.length == 2 && "fallshift".equalsIgnoreCase(args[0]))
+		{
+			try
+			{
+				meadowScenery.setWaterfallShift(Integer.parseInt(args[1]));
+			}
+			catch (NumberFormatException e)
+			{
+				chat("Usage: ::nmzmeadow fallshift N (128 = 1 tile east, negative = west)");
+				return;
+			}
+			reloadScene();
+			return;
+		}
+		if (args.length == 2 && "fall".equalsIgnoreCase(args[0]))
+		{
+			try
+			{
+				meadowScenery.setWaterfallResize(Integer.parseInt(args[1]));
+			}
+			catch (NumberFormatException e)
+			{
+				chat("Usage: ::nmzmeadow fall N (128 = model height, 0 = meet the cliff top)");
+				return;
+			}
+			reloadScene();
+			return;
+		}
+		if (args.length == 2 && "ringanim".equalsIgnoreCase(args[0]))
+		{
+			meadowScenery.setRingAnimated("on".equalsIgnoreCase(args[1]));
+			reloadScene();
+			return;
+		}
+		if (args.length == 4 && "canopy".equalsIgnoreCase(args[0]))
+		{
+			try
+			{
+				meadowScenery.setCanopy(Integer.parseInt(args[1]), Integer.parseInt(args[2]),
+					Integer.parseInt(args[3]));
+			}
+			catch (NumberFormatException e)
+			{
+				chat("Use ::nmzmeadow canopy ROWS RISE FLOOR");
+				return;
+			}
+			reloadScene();
+			return;
+		}
 		if (args.length == 2 && ("top".equalsIgnoreCase(args[0]) || "inset".equalsIgnoreCase(args[0])))
 		{
 			boolean top = "top".equalsIgnoreCase(args[0]);
